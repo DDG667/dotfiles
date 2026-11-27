@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PREF_FILE="$HOME/.config/niri/waybar/gpu-vendor"
+
+apply_vendor() {
+    local vendor="${1,,}"
+    local label
+
+    case "$vendor" in
+        nvidia)
+            label="NVIDIA dGPU"
+            ;;
+        amd)
+            label="AMD iGPU"
+            ;;
+        *)
+            echo "Unknown GPU vendor: $vendor (expected nvidia or amd)" >&2
+            return 2
+            ;;
+    esac
+
+    mkdir -p "$(dirname "$PREF_FILE")"
+    printf '%s\n' "$vendor" > "$PREF_FILE"
+
+    pkill -x -USR1 gpuinfo-stream 2>/dev/null || true
+    notify-send -a "GPU 状态" "已切换显示显卡" "$label" || true
+}
+
+current_vendor() {
+    if [[ -f "$PREF_FILE" ]]; then
+        local v
+        v="$(tr -d '[:space:]' < "$PREF_FILE")"
+        if [[ "$v" == "amd" || "$v" == "nvidia" ]]; then
+            echo "$v"
+            return
+        fi
+    fi
+    echo "nvidia"
+}
+
+cmd="${1:-}"
+case "$cmd" in
+    set)
+        [[ $# -ge 2 ]] || { echo "Usage: $0 set <nvidia|amd>" >&2; exit 2; }
+        apply_vendor "$2"
+        ;;
+    toggle)
+        if [[ "$(current_vendor)" == "nvidia" ]]; then
+            apply_vendor amd
+        else
+            apply_vendor nvidia
+        fi
+        ;;
+    reset)
+        apply_vendor "$(current_vendor)"
+        ;;
+    *)
+        echo "Usage: $0 {set <nvidia|amd>|toggle|reset}" >&2
+        exit 2
+        ;;
+esac

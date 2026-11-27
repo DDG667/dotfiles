@@ -1,0 +1,4 @@
+*.bak*
+gpu-vendor
+.zsh_history
+.zcompdump*

@@ -1,0 +1,180 @@
+"$schema" = 'https://starship.rs/config-schema.json'
+
+add_newline = false
+continuation_prompt = '▸▸ '
+
+format = """
+[](#7dcfff)\
+$os\
+$username\
+[](bg:#bb9af7 fg:#7dcfff)\
+$directory\
+$git_branch\
+$git_status\
+[](fg:#bb9af7 bg:#1d2230)\
+$python\
+$conda\
+$nodejs\
+$bun\
+$rust\
+$golang\
+$c\
+$cpp\
+$java\
+$kotlin\
+$php\
+$ruby\
+$lua\
+$haskell\
+$elixir\
+$swift\
+$dart\
+$fill\
+[](fg:#1d2230 bg:#7dcfff)\
+$time\
+$cmd_duration\
+[ ](fg:#7dcfff)\
+\n[◉](bold fg:#7dcfff)$character"""
+
+[os]
+disabled = false
+style = "bg:#7dcfff fg:#1a1b26"
+format = "[ $symbol ]($style)"
+
+[os.symbols]
+Arch = "󰣇"
+Linux = "󰌽"
+
+[username]
+show_always = true
+style_user = "bg:#7dcfff fg:#1a1b26"
+style_root = "bg:#7dcfff fg:#f7768e"
+format = "[$user ]($style)"
+
+[directory]
+style = "bg:#bb9af7 fg:#1a1b26"
+format = "[ 󰉋 $path ]($style)"
+truncation_length = 3
+truncation_symbol = "…/"
+
+[directory.substitutions]
+"Documents" = "󰈙 "
+"Downloads" = " "
+"Music" = " "
+"Pictures" = " "
+
+[git_branch]
+symbol = "󰊢"
+style = "bg:#bb9af7 fg:#1a1b26"
+format = '[ $symbol $branch ]($style)'
+
+[git_status]
+style = "bg:#bb9af7 fg:#1a1b26"
+format = '[$all_status$ahead_behind ]($style)'
+
+[python]
+symbol = " "
+style = "bg:#e0af68 fg:#1a1b26"
+format = '[ ](bg:#1d2230)[](fg:#1d2230 bg:#e0af68)[ $symbol($version) ]($style)[](fg:#e0af68 bg:#1d2230)'
+
+[conda]
+symbol = "◯ "
+style = "bg:#e0af68 fg:#1a1b26"
+format = '[ ](bg:#1d2230)[](fg:#1d2230 bg:#e0af68)[ $symbol$environment ]($style)[](fg:#e0af68 bg:#1d2230)'
+ignore_base = true
+
+[nodejs]
+symbol = " "
+style = "bg:#9ece6a fg:#1a1b26"
+format = '[ ](bg:#1d2230)[](fg:#1d2230 bg:#9ece6a)[ $symbol($version) ]($style)[](fg:#9ece6a bg:#1d2230)'
+
+[bun]
+symbol = " "
+style = "bg:#9ece6a fg:#1a1b26"
+format = '[ ](bg:#1d2230)[](fg:#1d2230 bg:#9ece6a)[ $symbol($version) ]($style)[](fg:#9ece6a bg:#1d2230)'
+
+[rust]
+symbol = " "
+style = "bg:#ff9e64 fg:#1a1b26"
+format = '[ ](bg:#1d2230)[](fg:#1d2230 bg:#ff9e64)[ $symbol($version) ]($style)[](fg:#ff9e64 bg:#1d2230)'
+
+[golang]
+symbol = " "
+style = "bg:#ff9e64 fg:#1a1b26"
+format = '[ ](bg:#1d2230)[](fg:#1d2230 bg:#ff9e64)[ $symbol($version) ]($style)[](fg:#ff9e64 bg:#1d2230)'
+
+[c]
+symbol = " "
+style = "bg:#ff9e64 fg:#1a1b26"
+format = '[ ](bg:#1d2230)[](fg:#1d2230 bg:#ff9e64)[ $symbol($version) ]($style)[](fg:#ff9e64 bg:#1d2230)'
+
+[cpp]
+symbol = " "
+style = "bg:#ff9e64 fg:#1a1b26"
+format = '[ ](bg:#1d2230)[](fg:#1d2230 bg:#ff9e64)[ $symbol($version) ]($style)[](fg:#ff9e64 bg:#1d2230)'
+
+[java]
+symbol = " "
+style = "bg:#f7768e fg:#1a1b26"
+format = '[ ](bg:#1d2230)[](fg:#1d2230 bg:#f7768e)[ $symbol($version) ]($style)[](fg:#f7768e bg:#1d2230)'
+
+[kotlin]
+symbol = " "
+style = "bg:#f7768e fg:#1a1b26"
+format = '[ ](bg:#1d2230)[](fg:#1d2230 bg:#f7768e)[ $symbol($version) ]($style)[](fg:#f7768e bg:#1d2230)'
+
+[php]
+symbol = " "
+style = "bg:#bb9af7 fg:#1a1b26"
+format = '[ ](bg:#1d2230)[](fg:#1d2230 bg:#bb9af7)[ $symbol($version) ]($style)[](fg:#bb9af7 bg:#1d2230)'
+
+[ruby]
+symbol = " "
+style = "bg:#bb9af7 fg:#1a1b26"
+format = '[ ](bg:#1d2230)[](fg:#1d2230 bg:#bb9af7)[ $symbol($version) ]($style)[](fg:#bb9af7 bg:#1d2230)'
+
+[lua]
+symbol = " "
+style = "bg:#bb9af7 fg:#1a1b26"
+format = '[ ](bg:#1d2230)[](fg:#1d2230 bg:#bb9af7)[ $symbol($version) ]($style)[](fg:#bb9af7 bg:#1d2230)'
+
+[haskell]
+symbol = " "
+style = "bg:#bb9af7 fg:#1a1b26"
+format = '[ ](bg:#1d2230)[](fg:#1d2230 bg:#bb9af7)[ $symbol($version) ]($style)[](fg:#bb9af7 bg:#1d2230)'
+
+[elixir]
+symbol = " "
+style = "bg:#bb9af7 fg:#1a1b26"
+format = '[ ](bg:#1d2230)[](fg:#1d2230 bg:#bb9af7)[ $symbol($version) ]($style)[](fg:#bb9af7 bg:#1d2230)'
+
+[swift]
+symbol = " "
+style = "bg:#bb9af7 fg:#1a1b26"
+format = '[ ](bg:#1d2230)[](fg:#1d2230 bg:#bb9af7)[ $symbol($version) ]($style)[](fg:#bb9af7 bg:#1d2230)'
+
+[dart]
+symbol = " "
+style = "bg:#bb9af7 fg:#1a1b26"
+format = '[ ](bg:#1d2230)[](fg:#1d2230 bg:#bb9af7)[ $symbol($version) ]($style)[](fg:#bb9af7 bg:#1d2230)'
+
+[time]
+disabled = false
+time_format = "%R"
+style = "bg:#7dcfff fg:#1a1b26"
+format = '[ 󰥔 $time ]($style)'
+
+[cmd_duration]
+min_time = 2000
+show_milliseconds = false
+style = "bg:#7dcfff fg:#1a1b26"
+format = '[ 󰓅 $duration ]($style)'
+
+[fill]
+symbol = "─"
+style = "fg:#3b4261 bg:#1d2230"
+
+[character]
+success_symbol = '[▸](bold fg:#9ece6a)'
+error_symbol = '[▸](bold fg:#f7768e)'
+vimcmd_symbol = '[◂](bold fg:#7dcfff)'

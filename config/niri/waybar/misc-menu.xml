@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <object class="GtkMenu" id="menu">
+    <child>
+      <object class="GtkMenuItem" id="zentune_menu">
+        <property name="label">󰓅  ZenTune</property>
+        <child type="submenu">
+          <object class="GtkMenu">
+            <child>
+              <object class="GtkMenuItem" id="zentune_presets_menu">
+                <property name="label">󰓅  自定义预设</property>
+                <child type="submenu">
+                  <object class="GtkMenu">
+                <child>
+                  <object class="GtkMenuItem" id="zt-preset-0">
+                    <property name="label">󰉁  -20 (默认)</property>
+                  </object>
+                </child>
+                    <child>
+                      <object class="GtkSeparatorMenuItem" id="zt-presets-delimiter" />
+                    </child>
+                    <child>
+                      <object class="GtkMenuItem" id="zt-sync">
+                        <property name="label">󰑐  刷新预设列表</property>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+              </object>
+            </child>
+            <child>
+              <object class="GtkSeparatorMenuItem" id="zt-delimiter" />
+            </child>
+            <child>
+              <object class="GtkMenuItem" id="zt-tui">
+                <property name="label">󰆍  打开 ZenTune TUI</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkMenuItem" id="zt-logs">
+                <property name="label">󰌱  查看守护日志</property>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </child>
+  </object>
+</interface>

@@ -1,0 +1,63 @@
+/* niri 版 waybar 样式:复用 HyDE 的样式链,保持与原来一致的观感 */
+
+@import "$HOME/.local/share/waybar/styles/defaults.css";
+
+/* wallbash 主题色 */
+@import "$HOME/.cache/hyde/wallbash/gtk.css";
+
+/* 颜色与主题配置(与原 waybar 共用同一份) */
+@import "$HOME/.config/waybar/theme.css";
+
+/* niri 专属微调可以写在下面 */
+
+/* 工作区指示器:紧凑化(覆盖 HyDE 默认的宽松间距);
+   调大 padding 数值即可变宽;活动胶囊改 #workspaces button.active 的 padding */
+#workspaces button {
+    padding: 0 5px;
+    margin: 0;
+    min-width: 0;
+}
+#workspaces button.active {
+    padding: 0 16px;
+    margin: 0 3px;
+}
+
+#battery.warning,
+#custom-dunst.dnd {
+    color: #e0af68;
+}
+
+#battery.critical {
+    color: #f7768e;
+}
+
+window#waybar.top #mpris,
+window#waybar.top #mpris.empty,
+window#waybar.top #mpris.stopped {
+    background-color: transparent;
+    padding: 0;
+    margin: 0;
+    border: none;
+    min-width: 0;
+}
+
+window#waybar.top #mpris.playing,
+window#waybar.top #mpris.paused {
+    background-color: @main-bg;
+    color: @main-fg;
+    border-radius: 1em;
+    padding: 0 0.8em;
+    margin-left: 0.4em;
+}
+
+#custom-misc.ok {
+    color: #9ece6a;
+}
+
+#custom-misc.warn {
+    color: #e0af68;
+}
+
+#custom-misc.error {
+    color: #f7768e;
+}

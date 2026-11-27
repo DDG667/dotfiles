@@ -1,0 +1,45 @@
+# window = {opacity=0.4,title = "",blur = false, padding = {x = 5,y = 5}}
+
+# font = {bold = { family = "Hack Nerd Font Mono",style = "Bold"},italic = { family = "Hack Nerd Font Mono" ,style = "Regular Italic"},normal = { family = "Hack Nerd Font Mono",style = "Regular"},bold_italic = {  family = "Hack Nerd Font Mono",style = "Bold Italic" }}
+# cursor = { style = { shape = "Block",blinking = "Off"},vi_mode_style = { shape ="Beam"}}
+
+
+# ===== 窗口设置 =====
+[window]
+opacity = 0.5
+title = ""          # 窗口标题（留空）
+blur = false        # 背景模糊（关闭）
+
+[window.padding]
+x = 5
+y = 5
+
+# ===== 字体设置 =====
+[font]
+[font.normal]
+family = "Hack Nerd Font Mono"
+style = "Regular"
+
+[font.bold]
+family = "Hack Nerd Font Mono"
+style = "Bold"
+
+[font.italic]
+family = "Hack Nerd Font Mono"
+style = "Regular Italic"
+
+[font.bold_italic]
+family = "Hack Nerd Font Mono"
+style = "Bold Italic"
+
+# ===== 光标设置 =====
+[cursor]
+style = "Block"           # 光标形状：Block / Beam / Underline
+vi_mode_style = "Beam"    # Vim 模式下光标形状
+
+[general]
+import = [
+    "~/.config/alacritty/themes/themes/tokyo-night-storm.toml"
+]
+ # scrolling = { history = 65535}
+

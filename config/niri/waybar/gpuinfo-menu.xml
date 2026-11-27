@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <object class="GtkMenu" id="menu">
+    <child>
+      <object class="GtkMenuItem" id="select_gpu">
+        <property name="label">󰢮  选择显示显卡</property>
+        <child type="submenu">
+          <object class="GtkMenu">
+            <child>
+              <object class="GtkMenuItem" id="use-nvidia">
+                <property name="label">󰢮  NVIDIA dGPU</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkMenuItem" id="use-amd">
+                <property name="label">󰍛  AMD iGPU</property>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </child>
+    <child>
+      <object class="GtkSeparatorMenuItem" id="delimiter1" />
+    </child>
+    <child>
+      <object class="GtkMenuItem" id="toggle">
+        <property name="label">  切换独显 / 核显</property>
+      </object>
+    </child>
+    <child>
+      <object class="GtkMenuItem" id="reset">
+        <property name="label">  重置显卡缓存</property>
+      </object>
+    </child>
+  </object>
+</interface>
