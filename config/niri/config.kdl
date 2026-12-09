@@ -178,6 +178,12 @@ window-rule {
     open-floating true
 }
 
+window-rule {
+    match app-id=r#"^swayimg.*$"#
+    open-floating true
+    opacity 1.0
+}
+
 
 window-rule {
     match app-id=r#"^org\.zentune\.TUI$"#
@@ -203,6 +209,7 @@ window-rule {
 window-rule {
     match title=r#"^[Pp]icture[-\s]?[Ii]n[-\s]?[Pp]icture"#
     open-floating true
+    opacity 1.0
     default-floating-position x=1168 y=32 relative-to="top-left"
     default-column-width { fixed 400; }
     default-window-height { fixed 250; }
@@ -236,6 +243,21 @@ window-rule {
     match app-id=r#"(?i)(client-win64-shipping|wuthering.?waves)"#
     match title=r#"(?i)(wuthering\s*waves|鸣潮)"#
     variable-refresh-rate true
+    opacity 1.0
+}
+
+// 战争雷霆 (War Thunder): 触发 eDP-2 的按需 VRR
+window-rule {
+    match app-id=r#"(?i)^(aces|war\s*thunder)"#
+    match title=r#"(?i)war\s*thunder"#
+    variable-refresh-rate true
+    opacity 1.0
+}
+
+// 视频播放器 / 图片查看器 / Steam 游戏:恢复不透明,避免画面透底发灰
+window-rule {
+    match app-id=r#"(?i)^(mpv|vlc|imv|swayimg|feh|org\.kde\.gwenview|org\.gnome\.Loupe|io\.github\.celluloid_player\.Celluloid|gamescope|steam_app_\d+)$"#
+    opacity 1.0
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -267,6 +289,13 @@ layer-rule {
 screenshot-path "~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png"
 
 // ─────────────────────────────────────────────────────────────────────────────
+// 禁用启动时自动弹出的快捷键提示浮层
+// ─────────────────────────────────────────────────────────────────────────────
+hotkey-overlay {
+    skip-at-startup
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // 开机自启(对应 HyDE start_up.lua,去掉 hyprctl 相关项)
 // ─────────────────────────────────────────────────────────────────────────────
 spawn-at-startup "alacritty"
@@ -274,9 +303,9 @@ spawn-at-startup "fcitx5" "-d"
 spawn-at-startup "waybar" "-c" "$HOME/.config/niri/waybar/config.jsonc" "-s" "$HOME/.config/niri/waybar/style.css"
 spawn-at-startup "dunst"
 spawn-at-startup "hyde-shell" "wallpaper" "--start" "--global"
-spawn-at-startup "udiskie" "--no-automount" "--smart-tray"
+// spawn-at-startup "udiskie" "--no-automount" "--smart-tray" // 已禁用以节省内存，可用 Dolphin / udisksctl 管理移动设备
 spawn-at-startup "wl-clip-persist" "--clipboard" "regular"
-spawn-at-startup "/usr/lib/polkit-kde-authentication-agent-1"
+spawn-at-startup "sh" "-c" "if [ -x /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1 ]; then exec /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1; else exec /usr/lib/polkit-kde-authentication-agent-1; fi"
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 快捷键(主体沿用 HyDE key_binds.lua;标注 [niri] 的为 niri 必要补充)
@@ -357,8 +386,8 @@ binds {
     Super+4 { focus-workspace 4; }
     Super+5 { focus-workspace 5; }
     Super+6 { focus-workspace 6; }
-    Super+Ctrl+Left { focus-workspace-up; }    // HyDE: 相对上一个工作区
-    Super+Ctrl+Right { focus-workspace-down; } // HyDE: 相对下一个工作区
+    Super+Ctrl+Left { spawn-sh "~/.config/niri/scripts/cycle-workspace.sh up"; }    // HyDE: 相对上一个工作区(跳过 r/d/x)
+    Super+Ctrl+Right { spawn-sh "~/.config/niri/scripts/cycle-workspace.sh down"; } // HyDE: 相对下一个工作区(跳过 r/d/x)
 
     // 移动窗口到指定工作区(不跟随,对应 HyDE Super+Alt+数字)
     Super+Alt+1 { move-window-to-workspace 1 focus=false; }
@@ -383,8 +412,8 @@ binds {
     Super+Alt+R hotkey-overlay-title="移到 r 工作区" { move-window-to-workspace "r" focus=false; }
 
     // 滚轮切工作区 / 横向滚切列 [niri](与原 Hyprland 的 Super+Shift+滚轮不同,避免 Neru 冲突)
-    Super+WheelScrollDown { focus-workspace-down; }
-    Super+WheelScrollUp { focus-workspace-up; }
+    Super+WheelScrollDown { spawn-sh "~/.config/niri/scripts/cycle-workspace.sh down"; }
+    Super+WheelScrollUp { spawn-sh "~/.config/niri/scripts/cycle-workspace.sh up"; }
     Super+WheelScrollLeft { focus-column-left; }
     Super+WheelScrollRight { focus-column-right; }
 
@@ -420,6 +449,8 @@ binds {
     XF86AudioPrev allow-when-locked=true { spawn-sh "playerctl previous"; }
     XF86MonBrightnessUp allow-when-locked=true { spawn-sh "hyde-shell brightnesscontrol -i"; }
     XF86MonBrightnessDown allow-when-locked=true { spawn-sh "hyde-shell brightnesscontrol -d"; }
+    Super+XF86AudioRaiseVolume allow-when-locked=true { spawn-sh "hyde-shell brightnesscontrol -i"; }
+    Super+XF86AudioLowerVolume allow-when-locked=true { spawn-sh "hyde-shell brightnesscontrol -d"; }
 
     // ── 键盘布局 / 其他 ──────────────────────────────────────────────────
     Super+K { switch-layout "next"; }   // 对应 HyDE 的 keyboardswitch(仅一个布局时无效果)

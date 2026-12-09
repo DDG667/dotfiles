@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Delete clipboard images older than N days, keep text forever.
+
+cliphist 0.7 does not store timestamps, so this keeps a sidecar state file
+mapping image entry IDs to the first time they were seen. Existing images are
+seeded with "now" on first run, so they expire N days later.
+"""
+import argparse
+import fcntl
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+IMAGE_PREVIEW_RE = re.compile(
+    r"^\[\[ binary data [\d.]+ (?:B|KiB|MiB) [A-Za-z0-9._+-]+ \d+x\d+ \]\]$"
+)
+
+STATE = Path(
+    os.environ.get(
+        "CLIPHIST_GC_STATE",
+        Path.home() / ".local/state/cliphist-image-gc.tsv",
+    )
+)
+DB_PATH = os.environ.get("CLIPHIST_DB")
+CLIPHIST = os.environ.get("CLIPHIST_BIN", "cliphist")
+RETENTION_FILE = Path(
+    os.environ.get(
+        "CLIPHIST_RETENTION_FILE",
+        Path.home() / ".config/cliphist/image-ttl-days",
+    )
+)
+
+
+def configured_ttl():
+    raw = os.environ.get("CLIPHIST_IMAGE_TTL_DAYS")
+    if raw is None:
+        try:
+            raw = RETENTION_FILE.read_text(encoding="utf-8").strip()
+        except OSError:
+            raw = "3"
+    raw = (raw or "3").strip().lower()
+    if raw in ("forever", "never", "infinite", "inf", "-1"):
+        return -1
+    try:
+        return int(raw)
+    except ValueError:
+        return 3
+
+
+TTL_DAYS = configured_ttl()
+
+
+def cliphist(args, stdin=None):
+    cmd = [CLIPHIST]
+    if DB_PATH:
+        cmd += ["-db-path", DB_PATH]
+    cmd += args
+    return subprocess.run(cmd, input=stdin, text=True, capture_output=True)
+
+
+def list_entries():
+    last_err = ""
+    for _ in range(5):
+        r = cliphist(["list"])
+        if r.returncode == 0:
+            entries = []
+            for line in r.stdout.splitlines():
+                if "\t" not in line:
+                    continue
+                ident, preview = line.split("\t", 1)
+                if ident.isdigit():
+                    entries.append((ident, preview))
+            return entries
+        last_err = r.stderr.strip()
+        if "please store something first" in last_err or "no such file" in last_err:
+            return []
+        time.sleep(1)
+    raise RuntimeError(f"cliphist list failed: {last_err}")
+
+
+def load_state():
+    state = {}
+    if STATE.exists():
+        for line in STATE.read_text(encoding="utf-8").splitlines():
+            parts = line.split("\t")
+            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                state[parts[0]] = int(parts[1])
+    return state
+
+
+def save_state(state):
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATE.with_name(STATE.name + ".tmp")
+    with tmp.open("w", encoding="utf-8") as fh:
+        for ident, ts in sorted(state.items(), key=lambda kv: int(kv[0])):
+            fh.write(f"{ident}\t{ts}\n")
+    os.replace(tmp, STATE)
+
+
+def delete_ids(ids):
+    last_err = ""
+    for _ in range(5):
+        r = cliphist(["delete"], stdin="\n".join(ids) + "\n")
+        if r.returncode == 0:
+            return
+        last_err = r.stderr.strip()
+        time.sleep(1)
+    raise RuntimeError(f"cliphist delete failed: {last_err}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--ttl-days", type=int, default=TTL_DAYS)
+    args = ap.parse_args()
+
+    lock_path = STATE.with_name(STATE.name + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_fh = lock_path.open("w", encoding="utf-8")
+    try:
+        fcntl.flock(lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("another instance is running, skipping")
+        return
+
+    entries = list_entries()
+    now = int(time.time())
+    state = load_state()
+    images = {ident: preview for ident, preview in entries if IMAGE_PREVIEW_RE.match(preview)}
+    texts = len(entries) - len(images)
+
+    # seed new images; drop state for entries that no longer exist
+    for ident in images:
+        state.setdefault(ident, now)
+    state = {ident: ts for ident, ts in state.items() if ident in images}
+
+    ttl = None if args.ttl_days < 0 else args.ttl_days * 86400
+    if ttl is None:
+        expired = []
+    else:
+        expired = sorted(
+            (ident for ident, ts in state.items() if now - ts >= ttl),
+            key=int,
+        )
+
+    ttl_label = "forever" if ttl is None else f"{args.ttl_days}d"
+    print(
+        f"entries={len(entries)} images={len(images)} text={texts} "
+        f"tracked={len(state)} expired={len(expired)} ttl={ttl_label}"
+    )
+    if args.dry_run:
+        if expired:
+            print("would delete image ids:", " ".join(expired))
+        return
+
+    if expired:
+        delete_ids(expired)
+        for ident in expired:
+            state.pop(ident, None)
+        print(f"deleted {len(expired)} image entries")
+    save_state(state)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        sys.exit(1)

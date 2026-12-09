@@ -1,0 +1,10 @@
+[Unit]
+Description=Delete expired clipboard images (keep text)
+Documentation=https://github.com/sentriz/cliphist
+After=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/cliphist-image-gc
+Nice=10
+IOSchedulingClass=idle

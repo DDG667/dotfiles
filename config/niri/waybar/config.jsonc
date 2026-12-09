@@ -282,10 +282,16 @@
   },
   "niri/workspaces": {
     "all-outputs": true,
+    "display-condition": "keep-named",
+    "ignore-workspaces": [
+      "^r$",
+      "^d$",
+      "^x$"
+    ],
     "on-click": "activate",
     "disable-scroll": false,
-    "on-scroll-up": "niri msg action focus-workspace-up",
-    "on-scroll-down": "niri msg action focus-workspace-down"
+    "on-scroll-up": "$HOME/.config/niri/scripts/cycle-workspace.sh up",
+    "on-scroll-down": "$HOME/.config/niri/scripts/cycle-workspace.sh down"
   },
   "niri/window": {
     "format": "{title}",

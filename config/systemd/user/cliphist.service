@@ -1,0 +1,14 @@
+[Unit]
+Description=Clipboard history (cliphist)
+Documentation=https://github.com/sentriz/cliphist
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/sh -c 'wl-paste --type text --watch cliphist store & wl-paste --type image --watch cliphist store & wait'
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=graphical-session.target

@@ -42,4 +42,4 @@ exec "$locker" \
     --line-ver-color 00000000 \
     --line-wrong-color 00000000 \
     --caps-lock-key-hl-color CCD8FF \
-    --fade-in 0.2
+    --fade-in 0.2 "$@"

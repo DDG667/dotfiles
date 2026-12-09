@@ -1,0 +1,447 @@
+#!/usr/bin/env python3
+"""Rofi script-mode handler for browsing clipboard image history via cliphist."""
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+GC_STATE_PATH = Path(
+    os.environ.get(
+        "CLIPHIST_GC_STATE",
+        Path.home() / ".local/state/cliphist-image-gc.tsv",
+    )
+)
+
+IMAGE_RE = re.compile(
+    r"^([0-9]+)\t\[\[ binary data ([\d.]+\s+(?:B|KiB|MiB|GiB)) ([A-Za-z0-9._+-]+) (\d+x\d+) \]\]$"
+)
+SUPPORTED_FORMATS = {"png", "jpg", "jpeg", "webp", "bmp", "gif"}
+MIME_TYPES = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "webp": "image/webp",
+    "bmp": "image/bmp",
+    "gif": "image/gif",
+}
+MESSAGES = {
+    "en": {
+        "just_now": "now",
+        "empty": "No images in clipboard",
+        "copied": "Image copied",
+    },
+    "zh": {
+        "just_now": "刚刚",
+        "empty": "剪贴板中暂无图片",
+        "copied": "已复制图片",
+    },
+}
+
+
+def _locale_lang() -> str:
+    for var in ("LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"):
+        val = os.environ.get(var, "").strip()
+        if val:
+            primary = val.split(":", 1)[0].lower()
+            return "zh" if primary.startswith("zh") else "en"
+    return "en"
+
+
+def tr(key: str) -> str:
+    return MESSAGES[_locale_lang()][key]
+
+
+def get_limit() -> int:
+    try:
+        limit = int(os.environ.get("ROFI_CLIPIMG_LIMIT", "100"))
+        return max(1, limit)
+    except ValueError:
+        return 100
+
+
+def decode_image(ident: str, ext: str, cache_dir: Path) -> Path | None:
+    """Decode a cliphist image entry to cache_dir if not already cached."""
+    target = cache_dir / f"{ident}.{ext}"
+    try:
+        if target.exists() and target.stat().st_size > 0:
+            return target
+    except OSError:
+        pass
+
+    proc = subprocess.run(["cliphist", "decode", ident], capture_output=True, check=False)
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    tmp_path = cache_dir / f".{ident}.{ext}.{os.getpid()}.tmp"
+    try:
+        tmp_path.write_bytes(proc.stdout)
+        os.replace(tmp_path, target)
+    except OSError:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return None
+    return target
+
+
+def load_gc_timestamps() -> tuple[dict[str, int], int]:
+    """Load image first-seen timestamps recorded by cliphist-image-gc."""
+    timestamps: dict[str, int] = {}
+    max_gc_id = -1
+    try:
+        content = GC_STATE_PATH.read_text(encoding="utf-8")
+    except OSError:
+        return timestamps, max_gc_id
+
+    for line in content.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 2:
+            continue
+        ident, ts_str = parts[0].strip(), parts[1].strip()
+        if ident.isdigit() and ts_str.isdigit():
+            timestamps[ident] = int(ts_str)
+            ident_num = int(ident)
+            if ident_num > max_gc_id:
+                max_gc_id = ident_num
+    return timestamps, max_gc_id
+
+
+def format_time_info(
+    ident: str, gc_ts: dict[str, int], max_gc_id: int, now: datetime
+) -> tuple[str, str]:
+    """Format short display timestamp and searchable metadata date for an entry."""
+    if ident in gc_ts:
+        dt = datetime.fromtimestamp(gc_ts[ident])
+        meta_date = dt.strftime("%Y-%m-%d %H:%M")
+        if dt.date() == now.date():
+            short_label = dt.strftime("%H:%M")
+        elif dt.year == now.year:
+            short_label = dt.strftime("%m-%d")
+        else:
+            short_label = dt.strftime("%Y-%m")
+        return short_label, meta_date
+    if max_gc_id >= 0 and int(ident) > max_gc_id:
+        return tr("just_now"), now.strftime("%Y-%m-%d")
+    return "", ""
+
+
+def compact_size(size: str) -> str:
+    """Shorten size units such as '154 KiB' to '154K'."""
+    match = re.match(r"^([\d.]+)\s*(B|KiB|MiB|GiB)$", size.strip())
+    if not match:
+        return size
+    value, unit = match.groups()
+    suffix = {"B": "B", "KiB": "K", "MiB": "M", "GiB": "G"}[unit]
+    return f"{value}{suffix}"
+
+
+def print_empty() -> None:
+    print("\0no-custom\x1ftrue")
+    print(f"{tr('empty')}\0nonselectable\x1ftrue")
+
+
+def list_images(cache_dir: Path) -> None:
+    """List clipboard image entries with cached thumbnails for rofi."""
+    proc = subprocess.run(["cliphist", "list"], capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        print_empty()
+        return
+
+    limit = get_limit()
+    entries: list[tuple[str, str, str, str, str]] = []
+    for line in proc.stdout.splitlines():
+        match = IMAGE_RE.match(line)
+        if not match:
+            continue
+        ident, size, fmt, dims = match.groups()
+        ext = fmt.lower()
+        if ext not in SUPPORTED_FORMATS:
+            continue
+        entries.append((ident, size, fmt, dims, ext))
+        if len(entries) >= limit:
+            break
+
+    if not entries:
+        print_empty()
+        return
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        decoded_paths = list(
+            pool.map(lambda item: decode_image(item[0], item[4], cache_dir), entries)
+        )
+
+    valid_items = [
+        (entry, img_path)
+        for entry, img_path in zip(entries, decoded_paths)
+        if img_path is not None
+    ]
+    if not valid_items:
+        print_empty()
+        return
+
+    gc_ts, max_gc_id = load_gc_timestamps()
+    now = datetime.now()
+
+    print("\0use-hot-keys\x1ftrue")
+    print("\0no-custom\x1ftrue")
+    for (ident, size, fmt, dims, ext), img_path in valid_items:
+        time_label, meta_date = format_time_info(ident, gc_ts, max_gc_id, now)
+        size_short = compact_size(size)
+        if time_label:
+            label = f"{time_label} · {dims} · {fmt.upper()} · {size_short}"
+        else:
+            label = f"{dims} · {fmt.upper()} · {size_short}"
+        meta = f"{ident} {fmt} {dims} {size} {meta_date}".strip()
+        info = f"{ident}:{ext}"
+        print(f"{label}\0icon\x1f{img_path}\x1finfo\x1f{info}\x1fmeta\x1f{meta}")
+
+
+def get_image_dimensions(img_path: Path) -> tuple[int, int] | None:
+    """Read image (width, height) from header, accounting for EXIF orientation."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+
+    try:
+        with Image.open(img_path) as img:
+            w, h = img.size
+            orientation = img.getexif().get(274)
+            if orientation in (5, 6, 7, 8):
+                w, h = h, w
+            return (w, h) if w > 0 and h > 0 else None
+    except OSError:
+        return None
+
+
+def get_focused_output_geometry() -> tuple[int, int, float]:
+    """Query niri for the focused output's logical width, height, and scale."""
+    try:
+        proc = subprocess.run(
+            ["niri", "msg", "--json", "focused-output"],
+            capture_output=True,
+            text=True,
+            timeout=1,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            data = json.loads(proc.stdout)
+            logical = data.get("logical") or {}
+            w = int(logical.get("width", 0))
+            h = int(logical.get("height", 0))
+            scale = float(logical.get("scale", 1.0))
+            if w > 0 and h > 0 and scale > 0:
+                return w, h, scale
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        pass
+    return 1600, 1000, 1.0
+
+
+def _swayimg_size_arg(target_px: float, scale: float) -> int:
+    """Compute --size argument compensating for swayimg's Wayland fractional scaling."""
+    if scale <= 1.0:
+        return max(16, int(round(target_px)))
+    arg = max(16, int(math.floor(target_px / (scale * scale))))
+    while int(int(arg * scale) * scale) < int(round(target_px)):
+        arg += 1
+    return arg
+
+
+def compute_swayimg_window_size(img_path: Path) -> tuple[int, int] | None:
+    """Compute --size argument fitted to image pixels and clamped to 85% of screen."""
+    dims = get_image_dimensions(img_path)
+    if dims is None:
+        return None
+    img_w, img_h = dims
+    out_w, out_h, scale = get_focused_output_geometry()
+    max_phys_w = max(200.0, out_w * scale * 0.85)
+    max_phys_h = max(200.0, out_h * scale * 0.85)
+    ratio = min(1.0, max_phys_w / img_w, max_phys_h / img_h)
+    phys_w = img_w * ratio
+    phys_h = img_h * ratio
+    return _swayimg_size_arg(phys_w, scale), _swayimg_size_arg(phys_h, scale)
+
+
+def list_dmenu(cache_dir: Path, image_only: bool = False) -> None:
+    """List cliphist entries in dmenu format, attaching cached thumbnails to images."""
+    proc = subprocess.run(["cliphist", "list"], capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        return
+
+    lines = proc.stdout.splitlines()
+    image_targets: list[tuple[int, str, str, str, str, str, str]] = []
+    for idx, line in enumerate(lines):
+        match = IMAGE_RE.match(line)
+        if not match:
+            continue
+        ident, size, fmt, dims = match.groups()
+        ext = fmt.lower()
+        if ext in SUPPORTED_FORMATS:
+            raw_preview = line.split("\t", 1)[1] if "\t" in line else line
+            image_targets.append((idx, ident, size, fmt, dims, ext, raw_preview))
+
+    formatted_map: dict[int, str] = {}
+    if image_targets:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            decoded_paths = list(
+                pool.map(lambda item: decode_image(item[1], item[5], cache_dir), image_targets)
+            )
+        gc_ts, max_gc_id = load_gc_timestamps()
+        now = datetime.now()
+        for (idx, ident, size, fmt, dims, _ext, raw_preview), img_path in zip(
+            image_targets, decoded_paths
+        ):
+            if img_path is None:
+                continue
+            time_label, meta_date = format_time_info(ident, gc_ts, max_gc_id, now)
+            size_short = compact_size(size)
+            dims_display = dims.replace("x", "×")
+            if time_label:
+                label = f"{dims_display} · {fmt.upper()} · {size_short} · {time_label}"
+            else:
+                label = f"{dims_display} · {fmt.upper()} · {size_short}"
+            meta = f"{ident} {fmt} {dims} {size} {meta_date}".strip()
+            formatted_map[idx] = (
+                f"{ident}\t{label}\t{raw_preview}\0icon\x1f{img_path}\x1fmeta\x1f{meta}"
+            )
+
+    if image_only:
+        for idx, _ident, _size, _fmt, _dims, _ext, _raw in image_targets:
+            out = formatted_map.get(idx)
+            if out is not None:
+                print(out)
+        return
+
+    for idx, line in enumerate(lines):
+        out = formatted_map.get(idx)
+        if out is not None:
+            print(out)
+        else:
+            print(line)
+
+
+def spawn_detached(cmd: list[str], stdin_file=None) -> None:
+    """Launch a background GUI/clipboard process without keeping rofi pipes open."""
+    subprocess.Popen(
+        cmd,
+        stdin=stdin_file if stdin_file is not None else subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+        start_new_session=True,
+    )
+
+
+def open_preview(img_path: Path) -> None:
+    """Open an image in a floating, borderless swayimg window (or satty fallback)."""
+    if shutil.which("swayimg"):
+        lua_init = (
+            "swayimg.decoration = false; "
+            "swayimg.text.visible = false; "
+            "swayimg.viewer.set_window_background(0x00000000); "
+            'swayimg.viewer.default_scale = "optimal"; '
+            'swayimg.viewer.on_key("q", function() swayimg.exit() end)'
+        )
+        cmd = ["swayimg", "--appid=swayimg-clipimg", "-e", lua_init]
+        win_size = compute_swayimg_window_size(img_path)
+        if win_size is not None:
+            cmd.append(f"--size={win_size[0]},{win_size[1]}")
+        cmd.append(str(img_path))
+        spawn_detached(cmd)
+    else:
+        spawn_detached(["satty", "--default-hide-toolbars", "-f", str(img_path)])
+
+
+def main() -> int:
+    cache_dir = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "cliphist"
+
+    if len(sys.argv) >= 2 and sys.argv[1] == "--dmenu":
+        list_dmenu(cache_dir, image_only=("--image-only" in sys.argv[2:]))
+        return 0
+
+    if len(sys.argv) >= 4 and sys.argv[1] == "--preview":
+        ident, ext = sys.argv[2], sys.argv[3].lower()
+        if ident.isdigit() and ext.isalnum():
+            img_path = decode_image(ident, ext, cache_dir)
+            if img_path is not None:
+                open_preview(img_path)
+        return 0
+
+    retv = os.environ.get("ROFI_RETV", "")
+
+    if retv in ("", "0"):
+        list_images(cache_dir)
+        return 0
+
+    info = os.environ.get("ROFI_INFO", "")
+    if ":" not in info:
+        return 0
+    ident, ext = info.split(":", 1)
+    if not ident.isdigit() or not ext.isalnum():
+        return 0
+
+    img_path = decode_image(ident, ext, cache_dir)
+
+    if retv == "1":
+        if img_path is not None:
+            open_preview(img_path)
+        return 0
+
+    if retv == "10":
+        if img_path is not None:
+            mime = MIME_TYPES.get(ext.lower(), f"image/{ext.lower()}")
+            with img_path.open("rb") as fh:
+                spawn_detached(["wl-copy", "--type", mime], stdin_file=fh)
+            if shutil.which("notify-send"):
+                spawn_detached(
+                    [
+                        "notify-send",
+                        "-a",
+                        "Clipboard",
+                        tr("copied"),
+                        f"{ident} ({ext})",
+                        "-i",
+                        str(img_path),
+                        "-t",
+                        "2000",
+                    ]
+                )
+        return 0
+
+    if retv == "11":
+        subprocess.run(
+            ["cliphist", "delete"],
+            input=f"{ident}\t\n",
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        cached = cache_dir / f"{ident}.{ext}"
+        try:
+            cached.unlink(missing_ok=True)
+        except OSError:
+            pass
+        list_images(cache_dir)
+        return 0
+
+    if retv == "12":
+        if img_path is not None:
+            spawn_detached(["satty", "-f", str(img_path)])
+        return 0
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
