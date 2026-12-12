@@ -39,7 +39,7 @@ The interactive installer (`install.sh`) lets you choose everything at runtime:
 | Area | Stack | Location |
 | :--- | :--- | :--- |
 | Compositor | Niri (Wayland, VRR, Layer & Window Rules, Workspace Cycling) | `config/niri/config.kdl`, `config/niri/scripts/` (`cycle-workspace.sh`, etc.) |
-| Status Bar | Waybar + Zero-Fork C++ Streaming Telemetry | `config/niri/waybar/`, `config/waybar/theme.css` |
+| Status Bar | Waybar + Zero-Fork C++ Streaming Telemetry | `config/niri/waybar/`, `config/waybar/theme.css`, `local/bin/power-mode-ctl` (refresh-rate / EPP power-mode menu via `hyde-rofi-menu.rasi`) |
 | Telemetry Daemons | Custom C++ (`cpuinfo-stream`, `gpuinfo-stream`) | `local/src/`, `local/bin/gpuinfo-ctl` |
 | Terminal | Alacritty (`tokyo-night-storm` + `Hack Nerd Font Mono`) | `config/alacritty/` |
 | Shell & Prompt | Zsh + Starship + Zoxide / Bat / Atuin | `config/zsh/`, `config/starship/starship.toml` |

@@ -649,6 +649,8 @@ fi
 if [[ "${MOD_ENABLED[waybar]}" == "1" ]]; then
     deploy_file "config/niri/waybar/config.jsonc" ".config/niri/waybar/config.jsonc" "0644" "true"
     deploy_file "config/niri/waybar/style.css" ".config/niri/waybar/style.css" "0644" "true"
+    deploy_file "config/niri/waybar/hyde-rofi-menu.rasi" ".config/niri/waybar/hyde-rofi-menu.rasi" "0644" "false"
+    deploy_file "local/bin/power-mode-ctl" ".local/bin/power-mode-ctl" "0755" "false"
     for f in "$SCRIPT_DIR"/config/niri/waybar/*.xml; do
         [[ -f "$f" ]] || continue
         base="$(basename -- "$f")"

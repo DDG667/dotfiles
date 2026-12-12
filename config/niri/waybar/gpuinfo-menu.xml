@@ -3,7 +3,7 @@
   <object class="GtkMenu" id="menu">
     <child>
       <object class="GtkMenuItem" id="select_gpu">
-        <property name="label">󰢮  选择显示显卡</property>
+        <property name="label">󰢮  Select Display GPU</property>
         <child type="submenu">
           <object class="GtkMenu">
             <child>
@@ -25,12 +25,12 @@
     </child>
     <child>
       <object class="GtkMenuItem" id="toggle">
-        <property name="label">  切换独显 / 核显</property>
+        <property name="label">  Toggle dGPU / iGPU</property>
       </object>
     </child>
     <child>
       <object class="GtkMenuItem" id="reset">
-        <property name="label">  重置显卡缓存</property>
+        <property name="label">  Reset GPU Cache</property>
       </object>
     </child>
   </object>

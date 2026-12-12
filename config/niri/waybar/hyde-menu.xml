@@ -3,6 +3,35 @@
     <object class="GtkMenu" id="menu">
 
         <child>
+            <object class="GtkMenuItem" id="power_menu">
+                <property name="label">󰓅 Power &amp; Refresh</property>
+                <child type="submenu">
+                    <object class="GtkMenu">
+                        <child>
+                            <object class="GtkMenuItem" id="power-toggle">
+                                <property name="label">󰑐 Toggle Mode</property>
+                            </object>
+                        </child>
+                        <child>
+                            <object class="GtkMenuItem" id="power-perf">
+                                <property name="label">󰓅 Performance (180Hz)</property>
+                            </object>
+                        </child>
+                        <child>
+                            <object class="GtkMenuItem" id="power-save">
+                                <property name="label">󰌪 Power Saver (60Hz)</property>
+                            </object>
+                        </child>
+                    </object>
+                </child>
+            </object>
+        </child>
+
+        <child>
+            <object class="GtkSeparatorMenuItem" id="delimiter-power" />
+        </child>
+
+        <child>
             <object class="GtkMenuItem" id="wallpaper_menu">
                 <property name="label">󰸉 Wallpaper</property>
                 <child type="submenu">

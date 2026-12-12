@@ -61,3 +61,7 @@ window#waybar.top #mpris.paused {
 #custom-misc.error {
     color: #f7768e;
 }
+
+#custom-hyde-menu.powersave {
+    color: #9ece6a;
+}

@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Control eDP-2 refresh rate and AMD EPP power mode for Waybar/Niri."""
+
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+
+OUTPUT_NAME = "eDP-2"
+PERF_MODE = "2560x1600@180.000"
+SAVE_MODE = "2560x1600@60.002"
+EPP_GLOB = "/sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference"
+
+
+def get_refresh_hz() -> float | None:
+    res = subprocess.run(
+        ["niri", "msg", "outputs"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        return None
+    in_target = False
+    for line in res.stdout.splitlines():
+        if line.startswith("Output "):
+            in_target = f'({OUTPUT_NAME})' in line
+        elif in_target and "Current mode:" in line:
+            m = re.search(r"@\s*([0-9.]+)\s*Hz", line)
+            if m:
+                try:
+                    return float(m.group(1))
+                except ValueError:
+                    return None
+    return None
+
+
+def get_epp() -> str:
+    try:
+        with open("/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference", "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return "unknown"
+
+
+def is_powersave(hz: float | None, epp: str) -> bool:
+    if hz is not None and hz < 100.0:
+        return True
+    return epp in ("power", "balance_power")
+
+
+def notify(title: str, body: str = "") -> None:
+    cmd = ["notify-send", "-a", "PowerMode", title]
+    if body:
+        cmd.append(body)
+    subprocess.run(cmd, check=False)
+
+
+def refresh_waybar() -> None:
+    subprocess.run(["pkill", "-x", "-RTMIN+13", "waybar"], check=False)
+
+
+def set_epp(target: str) -> tuple[bool, int]:
+    paths = sorted(glob.glob(EPP_GLOB))
+    if not paths:
+        return False, 0
+    written = 0
+    for path in paths:
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(target)
+            written += 1
+        except OSError:
+            return False, written
+    return written > 0, written
+
+
+def cmd_status() -> int:
+    hz = get_refresh_hz()
+    epp = get_epp()
+    powersave = is_powersave(hz, epp)
+    mode_label = "Power Saver" if powersave else "Performance"
+    hz_str = f"{hz:.3f} Hz" if hz is not None else "unknown"
+    tooltip = (
+        f"Mode: {mode_label}\n"
+        f"Refresh ({OUTPUT_NAME}): {hz_str}\n"
+        f"CPU EPP: {epp}\n"
+        f"Left / Right click for menu"
+    )
+    payload = {
+        "text": " ",
+        "class": "powersave" if powersave else "performance",
+        "tooltip": tooltip,
+    }
+    print(json.dumps(payload, ensure_ascii=False))
+    return 0
+
+
+def cmd_set(mode: str) -> int:
+    if mode == "performance":
+        niri_mode = PERF_MODE
+        target_epp = "performance"
+        title = "Switched to Performance"
+        detail = "180Hz + CPU EPP performance"
+    elif mode == "powersave":
+        niri_mode = SAVE_MODE
+        target_epp = "power"
+        title = "Switched to Power Saver"
+        detail = "60Hz + CPU EPP power"
+    else:
+        print(f"Unknown mode: {mode}", file=sys.stderr)
+        return 2
+
+    out_res = subprocess.run(
+        ["niri", "msg", "output", OUTPUT_NAME, "mode", niri_mode],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    epp_ok, _ = set_epp(target_epp)
+    refresh_waybar()
+
+    notes = []
+    if out_res.returncode != 0:
+        notes.append(f"Refresh switch failed: {out_res.stderr.strip() or out_res.returncode}")
+    if not epp_ok:
+        notes.append("CPU EPP not writable; configure /etc/tmpfiles.d/cpu-epp.conf for wheel write access")
+
+    body = detail if not notes else f"{detail}\n" + "\n".join(notes)
+    notify(title, body)
+    return 0 if out_res.returncode == 0 else 1
+
+
+def cmd_toggle() -> int:
+    hz = get_refresh_hz()
+    epp = get_epp()
+    target = "performance" if is_powersave(hz, epp) else "powersave"
+    return cmd_set(target)
+
+
+def cmd_menu() -> int:
+    # Toggle off if a rofi menu is already open
+    if subprocess.run(["pkill", "-u", os.environ.get("USER", ""), "-x", "rofi"], check=False).returncode == 0:
+        return 0
+
+    entries = [
+        ("󰑐  Toggle Power Mode", lambda: cmd_toggle()),
+        ("󰓅  Performance (180Hz)", lambda: cmd_set("performance")),
+        ("󰌪  Power Saver (60Hz)", lambda: cmd_set("powersave")),
+        ("󰸉  Select Wallpaper", lambda: subprocess.Popen(["hyde-shell", "wallpaper", "--select", "--global"])),
+        ("󰒭  Next Wallpaper", lambda: subprocess.Popen(["hyde-shell", "wallpaper", "--next", "--global"])),
+        ("  Select Theme", lambda: subprocess.Popen(["hyde-shell", "themeselect"])),
+        ("  Keybinds (niri)", lambda: subprocess.Popen([os.path.expanduser("~/.config/niri/scripts/keybinds.sh")])),
+    ]
+    rofi_cmd = [
+        "rofi",
+        "-dmenu",
+        "-i",
+        "-no-custom",
+        "-hover-select",
+        "-me-select-entry", "",
+        "-me-accept-entry", "MousePrimary",
+        "-theme", os.path.expanduser("~/.config/niri/waybar/hyde-rofi-menu.rasi"),
+    ]
+    rofi = subprocess.run(
+        rofi_cmd,
+        input="\n".join(label for label, _ in entries),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if rofi.returncode != 0:
+        return 0
+    choice = rofi.stdout.strip()
+    for label, action in entries:
+        if label == choice:
+            res = action()
+            return res if isinstance(res, int) else 0
+    return 0
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        print("Usage: power-mode-ctl {status|toggle|menu|set <performance|powersave>}", file=sys.stderr)
+        return 2
+    sub = sys.argv[1]
+    if sub == "status":
+        return cmd_status()
+    if sub == "toggle":
+        return cmd_toggle()
+    if sub == "menu":
+        return cmd_menu()
+    if sub == "set" and len(sys.argv) >= 3:
+        return cmd_set(sys.argv[2])
+    print("Usage: power-mode-ctl {status|toggle|menu|set <performance|powersave>}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

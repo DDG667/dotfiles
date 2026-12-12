@@ -7,4 +7,4 @@ color="$(niri msg pick-color 2>/dev/null)" || exit 0
 [[ -n "$color" ]] || exit 0
 
 printf '%s' "$color" | wl-copy
-notify-send -a "niri" -i "color-picker" -t 3000 "拾取的颜色" "$color"
+notify-send -a "niri" -i "color-picker" -t 3000 "Color Picked" "$color"

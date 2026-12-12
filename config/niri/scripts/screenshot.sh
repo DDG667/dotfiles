@@ -16,10 +16,10 @@ stamp="$(date '+Screenshot from %Y-%m-%d %H-%M-%S')"
 tmp="$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/niri-shot-XXXXXX.png")"
 
 notify() { notify-send -a "niri" -i "camera-photo" "$1" "${2:-}" 2>/dev/null || true; }
-fail() { notify "截图失败" "$1"; exit 1; }
+fail() { notify "Screenshot Failed" "$1"; exit 1; }
 
 need() {
-    command -v "$1" >/dev/null 2>&1 || fail "缺少依赖: $1"
+    command -v "$1" >/dev/null 2>&1 || fail "Missing dependency: $1"
 }
 
 grab_area() {
@@ -28,12 +28,12 @@ grab_area() {
     local geom
     geom="$(slurp -w 0)" || exit 0
     [[ -n "$geom" ]] || exit 0
-    grim -g "$geom" "$1" || fail "grim 截图失败"
+    grim -g "$geom" "$1" || fail "grim capture failed"
 }
 
 grab_full() {
     need grim
-    grim "$1" || fail "grim 截图失败"
+    grim "$1" || fail "grim capture failed"
 }
 
 # 用 niri 原生动作截当前窗口,然后找出新生成的文件
@@ -41,7 +41,7 @@ grab_window() {
     local before newest waited=0
     before="$(mktemp)"
     find "$save_dir" -maxdepth 1 -type f -name '*.png' -printf '%f\n' | sort >"$before"
-    niri msg action screenshot-window >/dev/null 2>&1 || fail "niri 窗口截图失败"
+    niri msg action screenshot-window >/dev/null 2>&1 || fail "niri window capture failed"
     while (( waited < 20 )); do
         newest="$(find "$save_dir" -maxdepth 1 -type f -name '*.png' -newer "$before" -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -n1 | cut -d' ' -f2-)"
         if [[ -z "$newest" ]]; then
@@ -53,8 +53,8 @@ grab_window() {
         (( waited++ ))
     done
     rm -f "$before"
-    [[ -n "${newest:-}" && -f "$newest" ]] || fail "没有找到窗口截图文件"
-    cp -f "$newest" "$1" || fail "读取窗口截图失败"
+    [[ -n "${newest:-}" && -f "$newest" ]] || fail "Window screenshot file not found"
+    cp -f "$newest" "$1" || fail "Failed to read window screenshot"
     printf '%s' "$newest"
 }
 
@@ -80,11 +80,11 @@ do_ocr() {
     local text
     text="$(tesseract "$tmp" stdout -l "$langs" --psm 6 2>/dev/null)"
     if [[ -z "${text//[[:space:]]/}" ]]; then
-        notify "OCR" "没有识别到文字"
+        notify "OCR" "No text recognized"
         exit 0
     fi
     printf '%s' "$text" | wl-copy
-    notify "OCR" "已复制 ${#text} 个字符（$langs）"
+    notify "OCR" "Copied ${#text} chars ($langs)"
 }
 
 do_qr() {
@@ -93,17 +93,17 @@ do_qr() {
     local text
     text="$(zbarimg --quiet --raw "$tmp" 2>/dev/null | head -n1)"
     if [[ -z "$text" ]]; then
-        notify "二维码" "没有识别到二维码"
+        notify "QR Code" "No QR code detected"
         exit 0
     fi
     printf '%s' "$text" | wl-copy
-    notify "二维码" "已复制识别结果"
+    notify "QR Code" "Copied QR result"
 }
 
 do_last() {
     local newest
     newest="$(find "$save_dir" -maxdepth 1 -type f -name '*.png' -printf '%T@ %p\n' | sort -nr | head -n1 | cut -d' ' -f2-)"
-    [[ -n "$newest" ]] || fail "目录里还没有截图"
+    [[ -n "$newest" ]] || fail "No screenshots found in directory"
     annotate "$newest" "$newest"
 }
 
@@ -122,7 +122,7 @@ case "$mode" in
         if ! orig="$(grab_window "$tmp")"; then
             exit 1
         fi
-        [[ -n "$orig" ]] || fail "没有找到窗口截图文件"
+        [[ -n "$orig" ]] || fail "Window screenshot file not found"
         annotate "$tmp" "$orig"
         ;;
     ocr)  do_ocr ;;

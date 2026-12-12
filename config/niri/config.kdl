@@ -172,6 +172,12 @@ window-rule {
     default-column-width { proportion 0.72; }
 }
 
+// 浏览器 / IDE: 恢复不透明, 提升文字清晰度并减少合成器混合开销
+window-rule {
+    match app-id=r#"(?i)^(firefox(-developer-edition)?|google-chrome|chromium|brave-browser|zen|code(-url-handler)?|antigravity(-ide)?|dev\.zed\.Zed|jetbrains-.*|android-studio|ai\.opencode\.desktop|com\.t3tools\.T3Code)$"#
+    opacity 1.0
+}
+
 // HyDE window_rules.lua:常见工具/对话框浮动(class 列表)
 window-rule {
     match app-id=r#"^(Bitwarden|org\.keepassxc\.KeePassXC|hyprland-share-picker|blueman-manager|pavucontrol-qt|com\.gabm\.satty|vlc|kvantummanager|qt[56]?ct|nwg-(look|displays)|org\.kde\.ark|org\.pulseaudio\.pavucontrol|nm-applet|nm-connection-editor|hyprpolkitagent|console-dropdown|org\.kde\.dolphin|[Xx]dg-desktop-portal-gtk|org\.freedesktop\.impl\.portal\.desktop\.(hyprland|gtk)|.*[Dd]ialog.*)$"#
@@ -254,9 +260,16 @@ window-rule {
     opacity 1.0
 }
 
-// 视频播放器 / 图片查看器 / Steam 游戏:恢复不透明,避免画面透底发灰
+// Steam 游戏 / Gamescope: 恢复不透明并触发按需 VRR
 window-rule {
-    match app-id=r#"(?i)^(mpv|vlc|imv|swayimg|feh|org\.kde\.gwenview|org\.gnome\.Loupe|io\.github\.celluloid_player\.Celluloid|gamescope|steam_app_\d+)$"#
+    match app-id=r#"(?i)^(gamescope|steam_app_\d+)$"#
+    variable-refresh-rate true
+    opacity 1.0
+}
+
+// 视频播放器 / 图片查看器: 恢复不透明, 避免画面透底发灰
+window-rule {
+    match app-id=r#"(?i)^(mpv|vlc|imv|swayimg|feh|org\.kde\.gwenview|org\.gnome\.Loupe|io\.github\.celluloid_player\.Celluloid)$"#
     opacity 1.0
 }
 
@@ -330,24 +343,24 @@ workspace "x"
 
 binds {
     // ── 应用启动 ─────────────────────────────────────────────────────────
-    Super+T hotkey-overlay-title="终端 (Alacritty)" { spawn "alacritty"; }                  // 终端
-    Super+E hotkey-overlay-title="文件管理器" { spawn "dolphin"; }                          // 文件管理器
-    Super+B hotkey-overlay-title="浏览器" { spawn "firefox-developer-edition"; }            // 浏览器
-    Super+C hotkey-overlay-title="编辑器" { spawn "code"; }                                 // 编辑器
-    Ctrl+Shift+Escape hotkey-overlay-title="系统监视器" { spawn "missioncenter"; }          // 系统监视器
+    Super+T hotkey-overlay-title="Terminal (Alacritty)" { spawn "alacritty"; }                  // 终端
+    Super+E hotkey-overlay-title="File Manager" { spawn "dolphin"; }                          // 文件管理器
+    Super+B hotkey-overlay-title="Browser" { spawn "firefox-developer-edition"; }            // 浏览器
+    Super+C hotkey-overlay-title="Editor" { spawn "code"; }                                 // 编辑器
+    Ctrl+Shift+Escape hotkey-overlay-title="System Monitor" { spawn "missioncenter"; }          // 系统监视器
     // Super+grave:原为 pypr 下拉终端(Hyprland 专用),暂未绑定
 
     // ── 窗口管理 ─────────────────────────────────────────────────────────
     Super+Q { close-window; }
-    Super+Alt+F4 hotkey-overlay-title="强杀窗口" { spawn-sh "~/.config/niri/scripts/kill-focused.sh"; }  // 强杀窗口
+    Super+Alt+F4 hotkey-overlay-title="Kill Focused Window" { spawn-sh "~/.config/niri/scripts/kill-focused.sh"; }  // 强杀窗口
     Ctrl+Delete { quit; }
-    Ctrl+Alt+Delete hotkey-overlay-title="电源菜单" { spawn-sh "~/.config/niri/scripts/power-menu.sh"; } // HyDE 注销/电源菜单(wlogout)
+    Ctrl+Alt+Delete hotkey-overlay-title="Power Menu" { spawn-sh "~/.config/niri/scripts/power-menu.sh"; } // HyDE 注销/电源菜单(wlogout)
     Super+W { toggle-window-floating; }
     Super+G { toggle-column-tabbed-display; }   // 对应 HyDE 的 toggle group
     Super+F11 { fullscreen-window; }            // 对应 HyDE 的循环全屏
     Super+F { maximize-column; }                // [niri] 最大化列(保留边距和圆角),再按取消
     Super+M { maximize-window-to-edges; }       // [niri] 最大化到边缘(无圆角/边框),再按取消
-    Super+L hotkey-overlay-title="锁屏" { spawn-sh "hyde-shell lockscreen"; }  // 直接触发锁屏(hyde-shell 的 lock-session 会被 niri 自带的 ScreenSaver 接口带偏到 loginctl,导致无效)
+    Super+L hotkey-overlay-title="Lock Screen" { spawn-sh "hyde-shell lockscreen"; }  // 直接触发锁屏(hyde-shell 的 lock-session 会被 niri 自带的 ScreenSaver 接口带偏到 loginctl,导致无效)
     // Super+Z:按住拖动窗口,未绑定(Super+D/X/R 现为 d/x/r 命名工作区)
     // Super+Alt+Left/Right(组导航):niri 无 tab 组上/下一个的概念,暂未绑定
     // Super+Ctrl+Down(最近的空工作区):niri 无对应,暂未绑定
@@ -403,13 +416,13 @@ binds {
 
     // ── d / x / r 命名工作区(对应 HyDE 的 toggle_special)────────────────
     // niri 没有浮层特殊工作区,用命名工作区模拟:按一下切过去,再按一下回原工作区
-    Super+D hotkey-overlay-title="切到 d 工作区" { spawn-sh "~/.config/niri/scripts/toggle-workspace.sh d"; }
-    Super+X hotkey-overlay-title="切到 x 工作区" { spawn-sh "~/.config/niri/scripts/toggle-workspace.sh x"; }
-    Super+R hotkey-overlay-title="切到 r 工作区" { spawn-sh "~/.config/niri/scripts/toggle-workspace.sh r"; }
+    Super+D hotkey-overlay-title="Toggle Workspace d" { spawn-sh "~/.config/niri/scripts/toggle-workspace.sh d"; }
+    Super+X hotkey-overlay-title="Toggle Workspace x" { spawn-sh "~/.config/niri/scripts/toggle-workspace.sh x"; }
+    Super+R hotkey-overlay-title="Toggle Workspace r" { spawn-sh "~/.config/niri/scripts/toggle-workspace.sh r"; }
     // 把当前窗口移过去(不跟随)
-    Super+Alt+D hotkey-overlay-title="移到 d 工作区" { move-window-to-workspace "d" focus=false; }
-    Super+Alt+X hotkey-overlay-title="移到 x 工作区" { move-window-to-workspace "x" focus=false; }
-    Super+Alt+R hotkey-overlay-title="移到 r 工作区" { move-window-to-workspace "r" focus=false; }
+    Super+Alt+D hotkey-overlay-title="Move to Workspace d" { move-window-to-workspace "d" focus=false; }
+    Super+Alt+X hotkey-overlay-title="Move to Workspace x" { move-window-to-workspace "x" focus=false; }
+    Super+Alt+R hotkey-overlay-title="Move to Workspace r" { move-window-to-workspace "r" focus=false; }
 
     // 滚轮切工作区 / 横向滚切列 [niri](与原 Hyprland 的 Super+Shift+滚轮不同,避免 Neru 冲突)
     Super+WheelScrollDown { spawn-sh "~/.config/niri/scripts/cycle-workspace.sh down"; }
@@ -418,25 +431,25 @@ binds {
     Super+WheelScrollRight { focus-column-right; }
 
     // ── 菜单 / 启动器(HyDE 的 rofi 系列)────────────────────────────────
-    Super+A hotkey-overlay-title="应用菜单" { spawn-sh "hyde-shell rofilaunch d"; }        // 应用菜单
-    Super+Shift+E hotkey-overlay-title="文件搜索" { spawn-sh "hyde-shell rofilaunch f"; }  // 文件搜索
-    Super+comma hotkey-overlay-title="Emoji 选择" { spawn-sh "hyde-shell emoji-picker"; }    // emoji
-    Super+period hotkey-overlay-title="符号选择" { spawn-sh "hyde-shell glyph-picker"; }   // 符号
-    Super+V hotkey-overlay-title="剪贴板历史" { spawn-sh "~/.local/bin/cliphist-menu -c"; }         // 剪贴板
-    Super+Shift+V hotkey-overlay-title="剪贴板管理" { spawn-sh "~/.local/bin/cliphist-menu"; }      // 剪贴板管理
-    Super+Shift+A hotkey-overlay-title="选择启动器" { spawn-sh "hyde-shell rofilaunch"; }    // 选择启动器
-    Super+Shift+K hotkey-overlay-title="计算器" { spawn-sh "hyde-shell calculator"; }    // 计算器
-    Super+Shift+slash hotkey-overlay-title="网页搜索" { spawn-sh "hyde-shell rofi.websearch"; } // 网页搜索
+    Super+A hotkey-overlay-title="App Menu" { spawn-sh "hyde-shell rofilaunch d"; }        // 应用菜单
+    Super+Shift+E hotkey-overlay-title="File Search" { spawn-sh "hyde-shell rofilaunch f"; }  // 文件搜索
+    Super+comma hotkey-overlay-title="Emoji Picker" { spawn-sh "hyde-shell emoji-picker"; }    // emoji
+    Super+period hotkey-overlay-title="Glyph Picker" { spawn-sh "hyde-shell glyph-picker"; }   // 符号
+    Super+V hotkey-overlay-title="Clipboard History" { spawn-sh "~/.local/bin/cliphist-menu -c"; }         // 剪贴板
+    Super+Shift+V hotkey-overlay-title="Clipboard Manager" { spawn-sh "~/.local/bin/cliphist-menu"; }      // 剪贴板管理
+    Super+Shift+A hotkey-overlay-title="Launcher Selector" { spawn-sh "hyde-shell rofilaunch"; }    // 选择启动器
+    Super+Shift+K hotkey-overlay-title="Calculator" { spawn-sh "hyde-shell calculator"; }    // 计算器
+    Super+Shift+slash hotkey-overlay-title="Web Search" { spawn-sh "hyde-shell rofi.websearch"; } // 网页搜索
     Super+slash { spawn-sh "~/.config/niri/scripts/keybinds.sh"; } // 可搜索键位列表(rofi;niri 原生浮层一屏放不下)
 
     // ── 截图 / 取色(原 HyDE 工具依赖 hyprctl,改用 niri 原生)──────────
-    Super+S hotkey-overlay-title="区域截图 → satty 标注" { spawn-sh "~/.config/niri/scripts/screenshot.sh area"; }   // 选区截图 + satty 标注
-    Super+Shift+S hotkey-overlay-title="窗口截图" { screenshot-window; }   // 当前窗口(niri 原生)
-    Super+Alt+S hotkey-overlay-title="当前屏幕截图" { screenshot-screen; }     // 当前屏幕
+    Super+S hotkey-overlay-title="Area Screenshot → satty" { spawn-sh "~/.config/niri/scripts/screenshot.sh area"; }   // 选区截图 + satty 标注
+    Super+Shift+S hotkey-overlay-title="Window Screenshot" { screenshot-window; }   // 当前窗口(niri 原生)
+    Super+Alt+S hotkey-overlay-title="Screen Screenshot" { screenshot-screen; }     // 当前屏幕
     Super+Ctrl+A hotkey-overlay-title=null { screenshot-screen; }    // 当前屏幕(HyDE 为打印所有显示器;浮层里隐藏以免与 Super+Alt+S 重复)
-    Super+Shift+P hotkey-overlay-title="屏幕取色" { spawn-sh "~/.config/niri/scripts/pick-color.sh"; } // 取色
-    Super+Ctrl+S hotkey-overlay-title="OCR 文字识别" { spawn-sh "~/.config/niri/scripts/screenshot.sh ocr"; }      // 选区 OCR
-    Super+Ctrl+Shift+S hotkey-overlay-title="标注最新截图" { spawn-sh "~/.config/niri/scripts/screenshot.sh last"; } // 标注最新截图
+    Super+Shift+P hotkey-overlay-title="Color Picker" { spawn-sh "~/.config/niri/scripts/pick-color.sh"; } // 取色
+    Super+Ctrl+S hotkey-overlay-title="Area OCR" { spawn-sh "~/.config/niri/scripts/screenshot.sh ocr"; }      // 选区 OCR
+    Super+Ctrl+Shift+S hotkey-overlay-title="Annotate Latest Screenshot" { spawn-sh "~/.config/niri/scripts/screenshot.sh last"; } // 标注最新截图
 
     // ── 音量 / 亮度 / 媒体键(锁定状态下也可用)──────────────────────────
     XF86AudioMute allow-when-locked=true { spawn-sh "hyde-shell volumecontrol -o m"; }
@@ -457,9 +470,9 @@ binds {
     // Super+Alt+G(游戏模式)、Super+Ctrl+M(窗口静音):原实现依赖 hyprctl,暂未绑定
 
     // ── 主题 / 壁纸(HyDE 菜单,主体可用)────────────────────────────────
-    Super+Shift+W hotkey-overlay-title="选择壁纸" { spawn-sh "hyde-shell wallpaper -GS"; }        // 选择壁纸
-    Super+Shift+R hotkey-overlay-title="Wallbash 模式" { spawn-sh "hyde-shell wallbashtoggle -m"; }    // wallbash 模式
-    Super+Shift+T hotkey-overlay-title="选择主题" { spawn-sh "hyde-shell theme.select"; }         // 选择主题
+    Super+Shift+W hotkey-overlay-title="Select Wallpaper" { spawn-sh "hyde-shell wallpaper -GS"; }        // 选择壁纸
+    Super+Shift+R hotkey-overlay-title="Wallbash Mode" { spawn-sh "hyde-shell wallbashtoggle -m"; }    // wallbash 模式
+    Super+Shift+T hotkey-overlay-title="Select Theme" { spawn-sh "hyde-shell theme.select"; }         // 选择主题
 
     // ── 状态栏 ───────────────────────────────────────────────────────────
     Ctrl+Alt_R { spawn-sh "pkill -USR1 waybar"; } // 显示/隐藏 waybar(对应 HyDE Control_R+Alt_R)

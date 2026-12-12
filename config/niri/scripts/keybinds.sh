@@ -248,7 +248,7 @@ while IFS= read -r line; do
     [[ -z $en ]] && en="$base"
     [[ -z $zh ]] && zh="-"
 
-    printf -v row '%-28s  %-36s  %s' "$key" "$en" "$zh"
+    printf -v row '%-28s  %s' "$key" "$en"
     rows+=("$row")
 done <"$conf"
 
@@ -266,7 +266,7 @@ printf '%s\n' "${rows[@]}" | rofi -dmenu -i -no-custom \
     -p "niri Keybinds" \
     -scroll-method 1 \
     -theme "${ROFI_KEYBIND_HINT_STYLE:-clipboard}" \
-    -theme-str 'window {width: 66%; border: 2px; border-radius: 14px; border-color: @main-br;}' \
+    -theme-str 'window {width: 48%; border: 2px; border-radius: 14px; border-color: @main-br;}' \
     -theme-str 'listview {lines: 18; scrollbar: true; scrollbar-width: 8px; cycle: false;}' \
     -theme-str 'scrollbar {handle-width: 6px; handle-color: @main-fg; background-color: transparent; border-color: transparent; handle-rounded-corners: true;}' \
     -theme-str 'element {border-radius: 8px;}' \

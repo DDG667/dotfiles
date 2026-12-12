@@ -24,7 +24,7 @@ apply_vendor() {
     printf '%s\n' "$vendor" > "$PREF_FILE"
 
     pkill -x -USR1 gpuinfo-stream 2>/dev/null || true
-    notify-send -a "GPU 状态" "已切换显示显卡" "$label" || true
+    notify-send -a "GPU Status" "Switched Display GPU" "$label" || true
 }
 
 current_vendor() {

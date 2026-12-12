@@ -248,7 +248,7 @@
     "tooltip": true
   },
   "custom/dunst": {
-    "exec": "dunstctl is-paused | grep -q true && echo '{\"text\":\"󰂛\",\"tooltip\":\"勿扰模式已开启\\n左键切换 | 右键菜单\",\"class\":\"dnd\"}' || echo '{\"text\":\"󰂚\",\"tooltip\":\"通知正常\\n左键切换勿扰 | 右键菜单\",\"class\":\"normal\"}'",
+    "exec": "dunstctl is-paused | grep -q true && echo '{\"text\":\"󰂛\",\"tooltip\":\"DND Enabled\\nLeft click: toggle | Right click: menu\",\"class\":\"dnd\"}' || echo '{\"text\":\"󰂚\",\"tooltip\":\"Notifications Active\\nLeft click: DND | Right click: menu\",\"class\":\"normal\"}'",
     "return-type": "json",
     "interval": "once",
     "signal": 11,
@@ -263,12 +263,18 @@
     }
   },
   "custom/hyde-menu": {
-    "format": " ",
+    "exec": "$HOME/.local/bin/power-mode-ctl status",
+    "return-type": "json",
+    "interval": 30,
+    "signal": 13,
     "tooltip": true,
-    "tooltip-format": "Right-click for more HyDE options",
+    "on-click": "$HOME/.local/bin/power-mode-ctl menu",
     "menu": "on-click-right",
     "menu-file": "$HOME/.config/niri/waybar/hyde-menu.xml",
     "menu-actions": {
+      "power-toggle": "$HOME/.local/bin/power-mode-ctl toggle",
+      "power-perf": "$HOME/.local/bin/power-mode-ctl set performance",
+      "power-save": "$HOME/.local/bin/power-mode-ctl set powersave",
       "wallpaper-select": "hyde-shell wallpaper --select --global",
       "wallpaper-next": "hyde-shell wallpaper --next --global",
       "wallpaper-previous": "hyde-shell wallpaper --previous --global",
@@ -322,7 +328,7 @@
   "custom/keybindhint": {
     "format": " ",
     "tooltip": true,
-    "tooltip-format": "Keybinds (niri)\n\nSuper+S  区域截图 → satty\nSuper+Ctrl+S  选区 OCR\nSuper+Ctrl+Shift+S  标注最新截图\nSuper+Shift+S  窗口截图\n\nSuper+A  应用菜单    Super+V  剪贴板\nSuper+T  终端    Super+E  文件    Super+B  浏览器\n\n点击打开全部热键",
+    "tooltip-format": "Keybinds (niri)\n\nSuper+S  Area Screenshot → satty\nSuper+Ctrl+S  Area OCR\nSuper+Ctrl+Shift+S  Annotate Latest\nSuper+Shift+S  Window Screenshot\n\nSuper+A  App Menu    Super+V  Clipboard\nSuper+T  Terminal    Super+E  Files    Super+B  Browser\n\nClick to view all keybinds",
     "rotate": 0,
     "on-click": "~/.config/niri/scripts/keybinds.sh"
   },

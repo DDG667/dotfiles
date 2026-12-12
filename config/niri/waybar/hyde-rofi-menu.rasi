@@ -1,0 +1,72 @@
+configuration {
+    show-icons: false;
+}
+
+@theme "~/.cache/hyde/wallbash/wallbash.rasi"
+@theme "~/.config/rofi/theme.rasi"
+
+* {
+    font: "JetBrainsMono Nerd Font 9";
+}
+
+window {
+    location:         northeast;
+    anchor:           northeast;
+    x-offset:         -10px;
+    y-offset:         6px;
+    width:            19em;
+    transparency:     "real";
+    background-color: @main-bg;
+    border:           1px;
+    border-radius:    10px;
+    border-color:     @main-br;
+    padding:          0.3em;
+}
+
+mainbox {
+    background-color: transparent;
+    orientation:      vertical;
+    spacing:          0em;
+    children:         [ listview ];
+}
+
+listview {
+    background-color: transparent;
+    columns:          1;
+    lines:            7;
+    fixed-height:     true;
+    dynamic:          false;
+    expand:           true;
+    cycle:            true;
+    scrollbar:        false;
+    spacing:          0.12em;
+    padding:          0.1em;
+    border:           0px;
+}
+
+element {
+    enabled:          true;
+    padding:          0.32em 0.6em;
+    border-radius:    6px;
+    cursor:           pointer;
+    background-color: transparent;
+    text-color:       @main-fg;
+}
+
+element normal.normal,
+element alternate.normal {
+    background-color: transparent;
+    text-color:       @main-fg;
+}
+
+element selected.normal {
+    background-color: @select-bg;
+    text-color:       @select-fg;
+}
+
+element-text {
+    background-color: transparent;
+    text-color:       inherit;
+    vertical-align:   0.5;
+    cursor:           inherit;
+}

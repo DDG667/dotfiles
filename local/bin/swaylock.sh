@@ -11,7 +11,7 @@ for candidate in swaylock-effects swaylock; do
     fi
 done
 if [[ -z "$locker" ]]; then
-    notify-send -u critical "锁屏" "未找到 swaylock-effects / swaylock,请先安装"
+    notify-send -u critical "Lock Screen" "swaylock-effects / swaylock not found"
     exit 1
 fi
 
