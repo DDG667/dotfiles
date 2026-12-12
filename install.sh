@@ -304,7 +304,7 @@ compute_missing_packages() {
     [[ "${MOD_ENABLED[desktop-env]}" == "1" ]] && official+=(noto-fonts-cjk fontconfig)
     [[ "${MOD_ENABLED[lock-idle]}" == "1" ]] && { official+=(swayidle libnotify); aur+=(swaylock-effects); }
     [[ "$OPT_TELEMETRY" == "1" ]] && official+=(gcc)
-    [[ "$OPT_CLIPBOARD" == "1" ]] && official+=(cliphist rofi-wayland wl-clipboard python-pillow swayimg)
+    [[ "$OPT_CLIPBOARD" == "1" ]] && official+=(cliphist rofi-wayland wl-clipboard python-pillow python-cairo python-gobject swayimg satty)
 
     # Deduplicate and filter already-installed packages
     declare -A seen=()
@@ -338,7 +338,7 @@ select_options_interactive() {
         OPT_TELEMETRY=0
     fi
 
-    if ask_yn "Install optional Clipboard Image Toolkit (rofi-clipimg, cliphist-image-gc, systemd units)?" "n"; then
+    if ask_yn "Install optional Clipboard Image Toolkit (rofi-clipimg, cliphist-menu, cliphist-image-gc, systemd units)?" "n"; then
         OPT_CLIPBOARD=1
     else
         OPT_CLIPBOARD=0
@@ -715,11 +715,12 @@ fi
 # 4. Optional Clipboard Image Toolkit
 if [[ "$OPT_CLIPBOARD" == "1" ]]; then
     deploy_file "local/bin/rofi-clipimg" ".local/bin/rofi-clipimg" "0755" "false"
+    deploy_file "local/bin/cliphist-menu" ".local/bin/cliphist-menu" "0755" "false"
     deploy_file "local/bin/cliphist-image-gc" ".local/bin/cliphist-image-gc" "0755" "false"
     deploy_file "config/systemd/user/cliphist.service" ".config/systemd/user/cliphist.service" "0644" "false"
     deploy_file "config/systemd/user/cliphist-image-gc.service" ".config/systemd/user/cliphist-image-gc.service" "0644" "false"
     deploy_file "config/systemd/user/cliphist-image-gc.timer" ".config/systemd/user/cliphist-image-gc.timer" "0644" "false"
-    ok "Deployed Clipboard Image Toolkit (rofi-clipimg + cliphist GC)"
+    ok "Deployed Clipboard Image Toolkit (cliphist-menu + rofi-clipimg + cliphist GC)"
 fi
 
 # 5. Optional systemd activation

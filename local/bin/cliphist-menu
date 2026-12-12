@@ -1,0 +1,485 @@
+#!/usr/bin/env bash
+pkill -u "$USER" rofi && exit 0
+[[ $HYDE_SHELL_INIT -ne 1 ]] && eval "$(hyde-shell init)"
+cache_dir="${HYDE_CACHE_HOME:-$HOME/.cache/hyde}"
+favorites_file="$cache_dir/landing/cliphist_favorites"
+[ -f "$HOME/.cliphist_favorites" ] && favorites_file="$HOME/.cliphist_favorites"
+retention_file="${XDG_CONFIG_HOME:-$HOME/.config}/cliphist/image-ttl-days"
+cliphist_style="${ROFI_CLIPHIST_STYLE:-clipboard}"
+
+process_deletion() {
+    while IFS= read -r line; do
+        echo "$line"
+        if [[ $line == ":w:i:p:e:"* ]]; then
+            "$0" --wipe
+            break
+        elif [[ $line == ":b:a:r:"* ]]; then
+            "$0" --delete
+            break
+        elif [ -n "$line" ]; then
+            cliphist delete <<< "$line"
+            notify-send "Deleted" "$line"
+        fi
+    done
+    exit 0
+}
+process_selections() {
+    mapfile -t lines
+    total_lines=${#lines[@]}
+    handle_special_commands "${lines[@]}"
+    local output=""
+    for ((i = 0; i < total_lines; i++)); do
+        local line="${lines[$i]}"
+        local decoded_line
+        decoded_line="$(echo -e "$line\t" | cliphist decode)"
+        if [ $i -lt $((total_lines - 1)) ]; then
+            printf -v output '%s%s\n' "$output" "$decoded_line"
+        else
+            printf -v output '%s%s' "$output" "$decoded_line"
+        fi
+    done
+    echo -n "$output"
+}
+handle_special_commands() {
+    local lines=("$@")
+    case "${lines[0]}" in
+        ":d:e:l:e:t:e:"*) exec "$0" --delete exit 0 ;;
+        ":w:i:p:e:"*) exec "$0" --wipe exit 0 ;;
+        ":b:a:r:"* | *":c:o:p:y:"*) exec "$0" --copy exit 0 ;;
+        ":f:a:v:"*) exec "$0" --favorites exit 0 ;;
+        ":i:m:g:") exec "$0" --image-history ;;
+        ":o:p:t:"*) exec "$0" exit 0 ;;
+        ":o:c:r:"*) exec "$0" --scan-image ;;
+        ":p:r:e:v:" | ":e:d:i:t:") exit 0 ;;
+    esac
+}
+check_content() {
+    local line
+    read -r line
+    if [[ $line == *"[[ binary data"* ]]; then
+        cliphist decode <<< "$line" | wl-copy
+        local img_idx
+        img_idx=$(awk -F '\t' '{print $1}' <<< "$line")
+        local temp_preview="$XDG_RUNTIME_DIR/hyde/pastebin-preview_$img_idx"
+        wl-paste > "$temp_preview"
+        notify-send -a "Pastebin:" "Preview: $img_idx" -i "$temp_preview" -t 2000
+        return 1
+    fi
+}
+run_rofi() {
+    local placeholder="$1"
+    shift
+    rofi -dmenu \
+        -theme-str "entry { placeholder: \"$placeholder\";}" \
+        -theme-str "$font_override" \
+        -theme-str "$r_override" \
+        -theme-str "$rofi_position" \
+        -theme "$cliphist_style" \
+        -kb-custom-1 "Alt+c" \
+        -kb-custom-2 "Alt+d" \
+        -kb-custom-3 "Alt+n" \
+        -kb-custom-4 "Alt+w" \
+        -kb-custom-5 "Alt+o" \
+        -kb-custom-6 "Alt+v" \
+        -kb-custom-7 "Alt+s" \
+        -kb-custom-8 "Alt+p" \
+        -kb-custom-9 "Alt+e" \
+        "$@"
+    local exit_code=$?
+    if [ $exit_code -ne 0 ]; then
+        case "$exit_code" in
+            10) printf ":c:o:p:y:" ;;
+            11) printf ":d:e:l:e:t:e:" ;;
+            12) printf ":f:a:v:" ;;
+            13) printf ":w:i:p:e:" ;;
+            14) printf ":o:p:t:" ;;
+            15) printf ":i:m:g:" ;;
+            16) printf ":o:c:r:" ;;
+            17) printf ":p:r:e:v:" ;;
+            18) printf ":e:d:i:t:" ;;
+        esac
+    fi
+}
+setup_rofi_config() {
+    local font_scale="$ROFI_CLIPHIST_SCALE"
+    [[ $font_scale =~ ^[0-9]+$ ]] || font_scale=${ROFI_SCALE:-10}
+    local font_name=${ROFI_CLIPHIST_FONT:-$ROFI_FONT}
+    font_name=${font_name:-$(get_hyprConf "MENU_FONT")}
+    font_name=${font_name:-$(get_hyprConf "FONT")}
+    font_override="* {font: \"${font_name:-"JetBrainsMono Nerd Font"} $font_scale\";}"
+    local hypr_border=${hypr_border:-"$(hyprctl -j getoption decoration:rounding | jq '.int')"}
+    local wind_border=$((hypr_border * 3 / 2))
+    local elem_border=$((hypr_border == 0 ? 5 : hypr_border))
+    rofi_position=$(get_rofi_pos)
+    local hypr_width=${hypr_width:-"$(hyprctl -j getoption general:border_size | jq '.int')"}
+    r_override="window{border:${hypr_width}px;border-radius:${wind_border}px;}wallbox{border-radius:${elem_border}px;} element{border-radius:${elem_border}px;}"
+}
+ensure_favorites_dir() {
+    local dir
+    dir=$(dirname "$favorites_file")
+    [ -d "$dir" ] || mkdir -p "$dir"
+}
+prepare_favorites_for_display() {
+    if [ ! -f "$favorites_file" ] || [ ! -s "$favorites_file" ]; then
+        return 1
+    fi
+    mapfile -t favorites < "$favorites_file"
+    decoded_lines=()
+    for favorite in "${favorites[@]}"; do
+        local decoded_favorite
+        decoded_favorite=$(echo "$favorite" | base64 --decode)
+        local single_line_favorite
+        single_line_favorite=$(echo "$decoded_favorite" | tr '\n' ' ')
+        decoded_lines+=("$single_line_favorite")
+    done
+    return 0
+}
+cliphist_cmd() {
+    if [[ $CLIPHIST_IMAGE_HISTORY != true ]]; then
+        echo -e ":f:a:v:\t📌 Favorites"
+        echo -e ":o:p:t:\t⚙️ Options"
+        "$HOME/.local/bin/rofi-clipimg" --dmenu
+    else
+        "$HOME/.local/bin/rofi-clipimg" --dmenu --image-only
+    fi
+}
+notify_not_image() {
+    local loc="${LC_ALL:-${LC_MESSAGES:-${LANGUAGE%%:*}}}"
+    loc="${loc:-${LANG:-}}"
+    if [[ "${loc,,}" == zh* ]]; then
+        notify-send -a "Clipboard" "当前选中项不是图片" -t 1500
+    else
+        notify-send -a "Clipboard" "Selected item is not an image" -t 1500
+    fi
+}
+preview_selected_image() {
+    local payload="$1"
+    local mode="${2:---preview}"
+    local line ident ext
+    while IFS= read -r line; do
+        if [[ "$line" =~ ^([0-9]+)[[:space:]]+.*\[\[\ binary\ data\ .*\ ([A-Za-z0-9._+-]+)\ [0-9]+x[0-9]+\ \]\]$ ]]; then
+            ident="${BASH_REMATCH[1]}"
+            ext="${BASH_REMATCH[2]}"
+            "$HOME/.local/bin/rofi-clipimg" "$mode" "$ident" "$ext"
+            return 0
+        fi
+    done <<< "$payload"
+    notify_not_image
+    return 0
+}
+show_history() {
+    local selected_item
+    local win_w=1140 win_h=700 left_w=520 list_lines=12 icon_size=644 buf_w=1104 buf_h=1288 buf_scale=2
+    read -r win_w win_h left_w list_lines icon_size buf_w buf_h buf_scale < <("$HOME/.local/bin/rofi-clipimg" --layout "${hypr_width:-2}" 2>/dev/null) || true
+    export CLIPIMG_PREVIEW_SPEC="${buf_w}x${buf_h}:${buf_scale}"
+
+    rofi_args=(" 📜 History · Alt+P View · Alt+E Edit" -multi-select -ballot-unselected-str "" -i -display-columns 2 -selected-row 2
+        -show-icons
+        -preview-cmd "$HOME/.local/bin/rofi-clipimg --render-preview \"{input}\" \"{output}\" \"{size}\""
+        -theme-str '* { font: "JetBrainsMono Nerd Font 13"; }'
+        -theme-str "window { width: ${win_w}px; height: ${win_h}px; } mainbox { orientation: horizontal; padding: 10px; spacing: 12px; children: [ \"leftbox\", \"previewbox\" ]; } leftbox { orientation: vertical; width: ${left_w}px; expand: false; spacing: 0px; padding: 0px; background-color: transparent; children: [ \"wallbox\", \"listbox\" ]; } entry { padding: 1.3em; } listview { lines: ${list_lines}; } element { padding: 8px 10px; children: [ \"element-text\" ]; } element-text { vertical-align: 0.5; } previewbox { orientation: vertical; expand: true; spacing: 0px; padding: 16px; border-radius: 4px; background-color: #00000026; children: [ \"icon-current-entry\" ]; } icon-current-entry { expand: true; size: ${icon_size}px; squared: true; vertical-align: 0.5; horizontal-align: 0.5; background-color: transparent; }")
+    if [[ $CLIPHIST_IMAGE_HISTORY == true ]]; then
+        rofi_args=(" 🏞️ Images · Alt+P View · Alt+E Edit · Alt+S OCR" -display-columns 2
+            -show-icons -eh 3
+            -preview-cmd "$HOME/.local/bin/rofi-clipimg --render-preview \"{input}\" \"{output}\" \"{size}\""
+            -theme-str 'listview { lines: 4; columns: 2; }'
+            -theme-str 'element { enabled: true; orientation: vertical; spacing: 0%; padding: 0%; cursor: pointer; background-color: transparent; text-color: @main-fg; horizontal-align: 0.5; }'
+            -theme-str 'element-text { enabled: false;}'
+            -theme-str 'element-icon {size: 8%; spacing: 0%; padding: 0%; cursor: inherit; background-color: transparent; }'
+            -theme-str 'element selected.normal { background-color: @select-bg; text-color: @select-fg; }')
+    fi
+
+    selected_item=$(cliphist_cmd | run_rofi "${rofi_args[@]}")
+    echo "${?}"
+    echo "$selected_item"
+    [ -n "$selected_item" ] || exit 0
+    local last_line="${selected_item##*$'\n'}"
+    if [[ "$last_line" == ":p:r:e:v:" || "$last_line" == ":e:d:i:t:" ]]; then
+        local action_flag="--preview"
+        [[ "$last_line" == ":e:d:i:t:" ]] && action_flag="--edit"
+        if [[ "$selected_item" == *$'\n'* ]]; then
+            preview_selected_image "${selected_item%$'\n'*}" "$action_flag"
+        else
+            notify_not_image
+        fi
+        exit 0
+    fi
+    handle_special_commands "${selected_item##*$'\n'}"
+    if echo -e "$selected_item" | check_content; then
+        process_selections <<< "$selected_item" | wl-copy
+        paste_string "$@"
+        echo -e "$selected_item\t" | cliphist delete
+    else
+        paste_string "$@"
+        exit 0
+    fi
+}
+
+delete_items() {
+    local selected_item
+    selected_item="$(cliphist list | run_rofi " 🗑️ Delete" -multi-select -i -display-columns 2)"
+    handle_special_commands "${selected_item##*$'\n'}"
+    process_deletion <<< "$selected_item"
+}
+view_favorites() {
+    prepare_favorites_for_display || {
+        notify-send "No favorites."
+        return
+    }
+    local selected_item
+    selected_item=$(printf "%s\n" "${decoded_lines[@]}" | run_rofi "📌 View Favorites") || exit 0
+    if [ -n "$selected_item" ]; then
+        handle_special_commands "${selected_item##*$'\n'}"
+        local index
+        index=$(printf "%s\n" "${decoded_lines[@]}" | grep -nxF "$selected_item" | cut -d: -f1)
+        if [ -n "$index" ]; then
+            local selected_encoded_favorite="${favorites[$((index - 1))]}"
+            echo "$selected_encoded_favorite" | base64 --decode | wl-copy
+            paste_string "$@"
+            notify-send "Copied to clipboard."
+        else
+            notify-send "Error: Selected favorite not found."
+        fi
+    fi
+}
+add_to_favorites() {
+    ensure_favorites_dir
+    local item
+    item=$(cliphist list | run_rofi "➕ Add to Favorites...") || exit 0
+    if [ -n "$item" ]; then
+        local full_item
+        full_item=$(echo "$item" | cliphist decode)
+        local encoded_item
+        encoded_item=$(echo "$full_item" | base64 -w 0)
+        if [ -f "$favorites_file" ] && grep -Fxq "$encoded_item" "$favorites_file"; then
+            notify-send "Item is already in favorites."
+        else
+            echo "$encoded_item" >> "$favorites_file"
+            notify-send "Added to favorites."
+        fi
+    fi
+}
+delete_from_favorites() {
+    prepare_favorites_for_display || {
+        notify-send "No favorites to remove."
+        return
+    }
+    local selected_favorite
+    selected_favorite=$(printf "%s\n" "${decoded_lines[@]}" | run_rofi "➖ Remove from Favorites...") || exit 0
+    if [ -n "$selected_favorite" ]; then
+        local index
+        index=$(printf "%s\n" "${decoded_lines[@]}" | grep -nxF "$selected_favorite" | cut -d: -f1)
+        if [ -n "$index" ]; then
+            local selected_encoded_favorite="${favorites[$((index - 1))]}"
+            if [ "$(wc -l < "$favorites_file")" -eq 1 ]; then
+                : > "$favorites_file"
+            else
+                grep -vF -x "$selected_encoded_favorite" "$favorites_file" > "$favorites_file.tmp" && mv "$favorites_file.tmp" "$favorites_file"
+            fi
+            notify-send "Item removed from favorites."
+        else
+            notify-send "Error: Selected favorite not found."
+        fi
+    fi
+}
+clear_favorites() {
+    if [ -f "$favorites_file" ] && [ -s "$favorites_file" ]; then
+        local confirm
+        confirm=$(echo -e "Yes\nNo" | run_rofi "☢️ Clear All Favorites?") || exit 0
+        if [ "$confirm" = "Yes" ]; then
+            : > "$favorites_file"
+            notify-send "All favorites have been deleted."
+        fi
+    else
+        notify-send "No favorites to delete."
+    fi
+}
+manage_favorites() {
+    local manage_action
+    manage_action=$(echo -e "Add to Favorites\nDelete from Favorites\nClear All Favorites" | run_rofi "📓 Manage Favorites") || exit 0
+    case "$manage_action" in
+        "Add to Favorites")
+            add_to_favorites
+            ;;
+        "Delete from Favorites")
+            delete_from_favorites
+            ;;
+        "Clear All Favorites")
+            clear_favorites
+            ;;
+        *)
+            [ -n "$manage_action" ] || return 0
+            echo "Invalid action"
+            exit 1
+            ;;
+    esac
+}
+clear_history() {
+    local selected_item
+    selected_item=$(echo -e "Yes\nNo" | run_rofi "☢️ Clear Clipboard History?")
+    handle_special_commands "${selected_item##*$'\n'}"
+    if [ "$selected_item" = "Yes" ]; then
+        cliphist wipe
+        notify-send "Clipboard history cleared."
+    fi
+}
+get_image_ttl() {
+    local ttl
+    ttl=$(cat "$retention_file" 2>/dev/null || echo 3)
+    ttl=${ttl//[[:space:]]/}
+    if [[ $ttl == "forever" || $ttl == "never" || $ttl == "infinite" ]]; then
+        echo -1
+    elif [[ $ttl =~ ^-?[0-9]+$ ]]; then
+        echo "$ttl"
+    else
+        echo 3
+    fi
+}
+retention_settings() {
+    local current choice ttl label
+    current=$(get_image_ttl)
+    if [ "$current" -lt 0 ]; then label="forever"; else label="${current} days"; fi
+    choice=$(printf '%s\n' \
+        "Images: 1 day" \
+        "Images: 3 days" \
+        "Images: 7 days" \
+        "Images: 30 days" \
+        "Images: Forever" \
+        "Text: Forever (fixed)" |
+        run_rofi "🗓️ Retention (images: ${label}, text: forever)") || exit 0
+    case "$choice" in
+        "Images: 1 day") ttl=1 ;;
+        "Images: 3 days") ttl=3 ;;
+        "Images: 7 days") ttl=7 ;;
+        "Images: 30 days") ttl=30 ;;
+        "Images: Forever") ttl=-1 ;;
+        "Text: Forever (fixed)")
+            notify-send "Clipboard retention" "Text is always kept forever."
+            return
+            ;;
+        *) return ;;
+    esac
+    mkdir -p "$(dirname "$retention_file")"
+    printf '%s\n' "$ttl" > "$retention_file"
+    systemctl --user enable --now cliphist-image-gc.timer >/dev/null 2>&1 || true
+    if [ "$ttl" -lt 0 ]; then
+        notify-send "Clipboard retention" "Images: forever; text: forever"
+    else
+        notify-send "Clipboard retention" "Images: ${ttl} days; text: forever"
+    fi
+}
+purge_expired_images() {
+    local ttl out
+    ttl=$(get_image_ttl)
+    if ! command -v cliphist-image-gc >/dev/null 2>&1; then
+        notify-send "Clipboard cleanup" "cliphist-image-gc not found."
+        return 1
+    fi
+    out=$(cliphist-image-gc --ttl-days "$ttl" 2>&1)
+    notify-send "Clipboard cleanup" "$out"
+}
+main_menu_options() {
+    local ttl label
+    ttl=$(get_image_ttl)
+    if [ "$ttl" -lt 0 ]; then label="forever"; else label="${ttl} days"; fi
+    cat <<- EOF
+		History:::<sub>(Alt+C)</sub>
+		Image History:::<sub>(Alt+V)</sub>
+		Delete Item:::<sub>(Alt+D)</sub>
+		Clear History:::<sub>(Alt+W)</sub>
+		View Favorites:::<sub>(Alt+N)</sub>
+		Manage Favorites:::<sub>(Alt+O)</sub>
+		Retention: Images ${label}, Text forever:::<sub>Change</sub>
+		Purge Expired Images:::<sub>Run now</sub>
+	EOF
+}
+
+ocr_scan() {
+
+    # shellcheck disable=SC1091
+    source "${LIB_DIR}/hyde/shutils/ocr.sh"
+    source ${XDG_STATE_HOME}/hyde/config
+    local runtime_dir="${XDG_RUNTIME_DIR:-/run/user/${EUID}}/hyde"
+    local image_path="${runtime_dir}/cliphist_ocr.png"
+    local index
+    index="$(HYDE_CLIPHIST_IMAGE_ONLY=1 "${LIB_DIR}/hyde/cliphist.image.py" | head -n1)"
+    [[ -n $index ]] || {
+        send_notifs "OCR Error" "No images in clipboard history..." -r 9
+        exit 1
+    }
+
+    mkdir -p "$runtime_dir"
+    cliphist decode "$index" > "${image_path}"
+    if [ ! -s "${image_path}" ]; then
+        notify-send "OCR Error" "No image data in clipboard -r 9"
+        exit 1
+    fi
+    print_log -g "Scanning ${image_path}"
+    send_notifs "OCR" "Scanning latest image from clipboard..." -i "${image_path}" -r 9
+    ocr_extract "$image_path"
+
+}
+
+main() {
+    setup_rofi_config
+
+    # shellcheck disable=SC1091
+    source "${LIB_DIR}/hyde/shutils/argparse.sh"
+
+    argparse_init "$@"
+    argparse_program "hyde-shell cliphist"
+    argparse_header "HyDE Clipboard Manager"
+
+    argparse "--copy,-c" "ACTION=copy" "Show clipboard history and copy selected item"
+    argparse "--delete,-d" "ACTION=delete" "Delete selected item from clipboard history"
+    argparse "--favorites,-f" "ACTION=favorites" "View favorite clipboard items"
+    argparse "--manage-fav,-mf" "ACTION=manage_fav" "Manage favorite clipboard items"
+    argparse "--wipe,-w" "ACTION=wipe" "Clear clipboard history"
+    argparse "--retention" "ACTION=retention" "Set clipboard image retention"
+    argparse "--purge-images" "ACTION=purge_images" "Delete expired clipboard images"
+    argparse "--image-history,-i" "ACTION=image_history" "Show image history"
+    argparse "--scan-image,-sc" "ACTION=ocr_image" "Use tesseract the latest image from clipboard"
+    argparse_finalize
+
+    unset CLIPHIST_IMAGE_HISTORY # prevent image history side effects
+
+    if [ -z "$ACTION" ]; then
+        # No arguments provided, show menu
+        local main_action
+        main_action=$(
+            main_menu_options | run_rofi "🔎 Options (Alt O)" \
+                -display-column-separator ":::" \
+                -display-columns 1,2 \
+                -markup-rows
+        )
+        handle_special_commands "${main_action##*$'\n'}"
+
+        main_action="${main_action%%:::*}"
+
+        case "$main_action" in
+            "History") ACTION=copy ;;
+            "Image History") ACTION=image_history ;;
+            "Delete Item") ACTION=delete ;;
+            "Clear History") ACTION=wipe ;;
+            "View Favorites") ACTION=favorites ;;
+            "Manage Favorites") ACTION=manage_fav ;;
+            Retention*) ACTION=retention ;;
+            "Purge Expired Images") ACTION=purge_images ;;
+            *) exit 0 ;;
+        esac
+    fi
+
+    # Execute the action
+    case "$ACTION" in
+        copy) show_history "$@" ;;
+        delete) delete_items ;;
+        favorites) view_favorites "$@" ;;
+        manage_fav) manage_favorites ;;
+        wipe) clear_history ;;
+        retention) retention_settings ;;
+        purge_images) purge_expired_images ;;
+        image_history) CLIPHIST_IMAGE_HISTORY=true show_history "$@" ;;
+        ocr_image) ocr_scan ;;
+    esac
+}
+main "$@"

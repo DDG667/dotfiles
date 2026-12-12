@@ -15,7 +15,7 @@ The interactive installer (`install.sh`) lets you choose everything at runtime:
 - **Dotfile Modules (`1–8`)**: Toggle individual stacks (`niri`, `waybar`, `alacritty`, `zsh`, `fastfetch`, `rofi-dunst`, `desktop-env`, `lock-idle`).
 - **Optional Components & Actions**:
   - Compile & install C++ zero-fork Waybar telemetry (`cpuinfo-stream`, `gpuinfo-stream`, `gpuinfo-ctl`)
-  - Install the Clipboard Image Toolkit (`rofi-clipimg`, `cliphist-image-gc`, `cliphist` + GC systemd units)
+  - Install the Clipboard Image Toolkit (`cliphist-menu`, `rofi-clipimg`, `cliphist-image-gc`, `cliphist` + GC systemd units)
   - Bootstrap `ZDOTDIR="$HOME/.config/zsh"` in `~/.zshenv`
   - Check & install missing Arch / AUR packages (`pacman` / `paru` or `yay`)
   - Enable & start selected `systemd --user` services and/or rebuild `fc-cache -f`
@@ -45,7 +45,7 @@ The interactive installer (`install.sh`) lets you choose everything at runtime:
 | Shell & Prompt | Zsh + Starship + Zoxide / Bat / Atuin | `config/zsh/`, `config/starship/starship.toml` |
 | System Fetch | Fastfetch (Arch × Tokyo Night ANSI art) | `config/fastfetch/` |
 | Launcher & Locker | Rofi + `swaylock-effects` + `swayidle` (5m lock / 10m DPMS / 90m poweroff) | `config/rofi/`, `local/bin/swaylock.sh`, `config/systemd/user/` |
-| Clipboard Toolkit *(optional)* | Rofi image browser + `cliphist` retention GC (`cliphist-image-gc`) | `local/bin/rofi-clipimg`, `local/bin/cliphist-image-gc`, `config/systemd/user/cliphist*` |
+| Clipboard Toolkit *(optional)* | Two-column Rofi live image/text preview (`Alt+P` `swayimg`, `Alt+E` `satty`), lazy thumbnails & retention/cache GC | `local/bin/cliphist-menu`, `local/bin/rofi-clipimg`, `local/bin/cliphist-image-gc`, `config/systemd/user/cliphist*` |
 | Notifications & Theme | Dunst, GTK3, Fontconfig (CJK SC), Wayland Electron flags | `config/dunst/`, `config/gtk-3.0/`, `config/fontconfig/`, `config/*-flags.conf` |
 
 ## Manual Notes

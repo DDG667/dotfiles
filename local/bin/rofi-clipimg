@@ -3,6 +3,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+import io
 import json
 import math
 import os
@@ -11,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 GC_STATE_PATH = Path(
     os.environ.get(
@@ -18,6 +20,7 @@ GC_STATE_PATH = Path(
         Path.home() / ".local/state/cliphist-image-gc.tsv",
     )
 )
+THUMBS_MANIFEST = Path.home() / ".local/state/rofi-clipimg-thumbs.tsv"
 
 IMAGE_RE = re.compile(
     r"^([0-9]+)\t\[\[ binary data ([\d.]+\s+(?:B|KiB|MiB|GiB)) ([A-Za-z0-9._+-]+) (\d+x\d+) \]\]$"
@@ -36,11 +39,13 @@ MESSAGES = {
         "just_now": "now",
         "empty": "No images in clipboard",
         "copied": "Image copied",
+        "more_chars": "… ({n} chars total)",
     },
     "zh": {
         "just_now": "刚刚",
         "empty": "剪贴板中暂无图片",
         "copied": "已复制图片",
+        "more_chars": "… (共 {n} 字)",
     },
 }
 
@@ -272,13 +277,354 @@ def compute_swayimg_window_size(img_path: Path) -> tuple[int, int] | None:
     return _swayimg_size_arg(phys_w, scale), _swayimg_size_arg(phys_h, scale)
 
 
-def list_dmenu(cache_dir: Path, image_only: bool = False) -> None:
-    """List cliphist entries in dmenu format, attaching cached thumbnails to images."""
+def compute_rofi_layout(border_px: int = 2) -> dict[str, int]:
+    """Compute Win+V window, list, and 2x preview buffer geometry for focused output."""
+    out_w, out_h, scale = get_focused_output_geometry()
+    buf_scale = max(1, int(math.ceil(scale)))
+    win_w = max(860, min(1280, int(round(out_w * 0.7125))))
+    win_h = max(560, min(820, int(round(out_h * 0.70))))
+    left_w = max(380, min(580, int(round(win_w * 0.456))))
+    prev_w = max(240, win_w - 2 * border_px - 20 - left_w - 12 - 32)
+    prev_h = max(240, win_h - 2 * border_px - 20 - 32)
+    icon_size = max(prev_w, prev_h)
+    buf_w = prev_w * buf_scale
+    buf_h = prev_h * buf_scale
+    lines = max(7, (win_h - 2 * border_px - 20 - 86 - 24 - 16) // 44)
+    return {
+        "win_w": win_w,
+        "win_h": win_h,
+        "left_w": left_w,
+        "lines": lines,
+        "icon_size": icon_size,
+        "buf_w": buf_w,
+        "buf_h": buf_h,
+        "buf_scale": buf_scale,
+    }
+
+
+def record_thumbnail(ident: str, output_path: Path) -> None:
+    """Append generated thumbnail record for garbage collection by cliphist-image-gc."""
+    try:
+        THUMBS_MANIFEST.parent.mkdir(parents=True, exist_ok=True)
+        line = f"{ident}\t{output_path}\t{int(time.time())}\n".encode("utf-8")
+        fd = os.open(THUMBS_MANIFEST, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        try:
+            os.write(fd, line)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def read_rofi_fg_hex() -> str:
+    """Read main-fg hex color from ~/.config/rofi/theme.rasi, defaulting to c0caf5."""
+    theme_path = Path.home() / ".config/rofi/theme.rasi"
+    try:
+        content = theme_path.read_text(encoding="utf-8")
+    except OSError:
+        return "c0caf5"
+    match = re.search(r"main-fg\s*:\s*#([0-9a-fA-F]{6})", content)
+    return match.group(1).lower() if match else "c0caf5"
+
+
+def _load_preview_font(font_size: int):
+    """Load Noto Sans CJK SC font for text preview rendering."""
+    from PIL import ImageFont
+
+    ttc_path = Path.home() / ".local/share/fonts/NotoSansCJK/NotoSansCJK-Regular.ttc"
+    if ttc_path.exists():
+        try:
+            return ImageFont.truetype(str(ttc_path), font_size, index=2)
+        except OSError:
+            pass
+
+    try:
+        proc = subprocess.run(
+            ["fc-match", "-f", "%{file}\n", "Noto Sans CJK SC"],
+            capture_output=True,
+            text=True,
+            timeout=1,
+            check=False,
+        )
+        font_file = proc.stdout.strip()
+        if proc.returncode == 0 and font_file and Path(font_file).exists():
+            return ImageFont.truetype(font_file, font_size)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    return ImageFont.load_default()
+
+
+def _wrap_text_lines(
+    text: str, font, max_width: float, max_lines: int
+) -> tuple[list[str], bool]:
+    """Wrap text into lines fitting max_width, capped at max_lines."""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").expandtabs(4)
+    out: list[str] = []
+    for para in normalized.split("\n"):
+        if not para:
+            out.append("")
+            if len(out) > max_lines:
+                return out[:max_lines], True
+            continue
+
+        cur = ""
+        for ch in para:
+            candidate = cur + ch
+            if not cur or font.getlength(candidate) <= max_width:
+                cur = candidate
+                continue
+
+            sp = cur.rfind(" ")
+            if sp >= len(cur) // 2 and ch.isascii() and not ch.isspace():
+                out.append(cur[:sp])
+                if len(out) > max_lines:
+                    return out[:max_lines], True
+                cur = cur[sp + 1 :] + ch
+            else:
+                out.append(cur)
+                if len(out) > max_lines:
+                    return out[:max_lines], True
+                cur = ch
+
+        out.append(cur)
+        if len(out) > max_lines:
+            return out[:max_lines], True
+
+    return out, False
+
+
+def _render_pango_card(
+    sample: str,
+    total_chars: int,
+    overflow_sample: bool,
+    rgb: tuple[int, int, int],
+    w: int,
+    h: int,
+    buf_scale: int,
+    tmp_path: Path,
+) -> None:
+    """Render wrapped text preview via PangoCairo matching rofi's native text engine."""
+    import cairo
+    import gi
+
+    gi.require_version("Pango", "1.0")
+    gi.require_version("PangoCairo", "1.0")
+    from gi.repository import Pango, PangoCairo
+
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+    ctx = cairo.Context(surf)
+
+    fo = cairo.FontOptions()
+    fo.set_antialias(cairo.ANTIALIAS_GRAY)
+    fo.set_hint_style(cairo.HINT_STYLE_SLIGHT)
+    fo.set_hint_metrics(cairo.HINT_METRICS_ON)
+    ctx.set_font_options(fo)
+
+    font_px = max(14, int(round(13 * 96 / 72 * buf_scale)))
+    spacing_px = max(4, int(round(5 * buf_scale)))
+    pad_x = max(10, int(round(12 * buf_scale)))
+    pad_y = max(8, int(round(10 * buf_scale)))
+    footer_h = max(22, int(round(24 * buf_scale)))
+
+    desc = Pango.FontDescription("JetBrainsMono Nerd Font")
+    desc.set_absolute_size(font_px * Pango.SCALE)
+
+    layout = PangoCairo.create_layout(ctx)
+    layout.set_font_description(desc)
+    layout.set_width((w - 2 * pad_x) * Pango.SCALE)
+    layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+    layout.set_spacing(spacing_px * Pango.SCALE)
+    layout.set_height((h - 2 * pad_y - footer_h) * Pango.SCALE)
+    layout.set_ellipsize(Pango.EllipsizeMode.END)
+    layout.set_text(sample, -1)
+
+    rf, gf, bf = rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0
+    ctx.set_source_rgba(rf, gf, bf, 1.0)
+    ctx.move_to(pad_x, pad_y)
+    PangoCairo.show_layout(ctx, layout)
+
+    if layout.is_ellipsized() or overflow_sample:
+        footer_px = max(12, int(round(11.2 * 96 / 72 * buf_scale)))
+        footer_y = h - pad_y - int(round(19 * buf_scale))
+        footer_desc = Pango.FontDescription("JetBrainsMono Nerd Font")
+        footer_desc.set_absolute_size(footer_px * Pango.SCALE)
+        footer_layout = PangoCairo.create_layout(ctx)
+        footer_layout.set_font_description(footer_desc)
+        footer_layout.set_text(tr("more_chars").format(n=total_chars), -1)
+        ctx.set_source_rgba(rf, gf, bf, 0.58)
+        ctx.move_to(pad_x, footer_y)
+        PangoCairo.show_layout(ctx, footer_layout)
+
+    surf.write_to_png(str(tmp_path))
+
+
+def _render_pillow_card(
+    sample: str,
+    total_chars: int,
+    overflow_sample: bool,
+    rgb: tuple[int, int, int],
+    w: int,
+    h: int,
+    buf_scale: int,
+    tmp_path: Path,
+) -> None:
+    """Fallback wrapped text renderer using Pillow when PangoCairo is unavailable."""
+    from PIL import Image, ImageDraw
+
+    font_size = max(14, int(round(13 * 96 / 72 * buf_scale)))
+    line_height = int(round(font_size * 1.43))
+    pad_x = max(10, int(round(12 * buf_scale)))
+    pad_y = max(8, int(round(10 * buf_scale)))
+    max_lines = max(1, (h - 2 * pad_y) // line_height)
+    fg_color = (*rgb, 255)
+    muted_color = (*rgb, 150)
+
+    font = _load_preview_font(font_size)
+    wrapped, truncated = _wrap_text_lines(sample, font, float(w - 2 * pad_x), max_lines)
+    footer_idx = -1
+    if truncated or overflow_sample:
+        footer = tr("more_chars").format(n=total_chars)
+        if len(wrapped) >= max_lines:
+            wrapped[-1] = footer
+        else:
+            wrapped.append(footer)
+        footer_idx = len(wrapped) - 1
+
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    y = pad_y
+    for idx, line_text in enumerate(wrapped):
+        if line_text:
+            color = muted_color if idx == footer_idx else fg_color
+            draw.text((pad_x, y), line_text, font=font, fill=color)
+        y += line_height
+
+    img.save(tmp_path, format="PNG", compress_level=1)
+
+
+def render_image_preview(
+    ident: str, ext: str, max_dim: int, output_path: str, cache_dir: Path
+) -> None:
+    """Lazily decode a clipboard image and save a bounded PNG thumbnail on demand."""
+    cached = cache_dir / f"{ident}.{ext}"
+    raw_bytes = b""
+    try:
+        if cached.exists() and cached.stat().st_size > 0:
+            raw_bytes = cached.read_bytes()
+    except OSError:
+        raw_bytes = b""
+
+    if not raw_bytes:
+        proc = subprocess.run(["cliphist", "decode", ident], capture_output=True, check=False)
+        if proc.returncode != 0 or not proc.stdout:
+            return
+        raw_bytes = proc.stdout
+
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out.parent / f".{out.name}.{os.getpid()}.tmp"
+    try:
+        try:
+            from PIL import Image, ImageOps
+
+            with Image.open(io.BytesIO(raw_bytes)) as img:
+                img = ImageOps.exif_transpose(img)
+                if img.mode not in ("RGB", "RGBA"):
+                    img = img.convert("RGBA")
+                if max(img.size) > max_dim:
+                    img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+                img.save(tmp_path, format="PNG", compress_level=1)
+        except Exception:
+            tmp_path.write_bytes(raw_bytes)
+        os.replace(tmp_path, out)
+        record_thumbnail(ident, out)
+    except OSError:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def render_text_preview(
+    ident: str,
+    fg_hex: str,
+    w: int,
+    h: int,
+    buf_scale: int,
+    output_path: str,
+) -> None:
+    """Decode clipboard text entry and render a crisp transparent RGBA PNG preview."""
+    proc = subprocess.run(["cliphist", "decode", ident], capture_output=True, check=False)
+    if proc.returncode != 0:
+        return
+    full_text = proc.stdout.decode("utf-8", errors="replace")
+    total_chars = len(full_text)
+    sample = full_text[:8192]
+    overflow_sample = len(full_text) > len(sample)
+    normalized_sample = sample.replace("\r\n", "\n").replace("\r", "\n").expandtabs(4)
+
+    rgb = (int(fg_hex[0:2], 16), int(fg_hex[2:4], 16), int(fg_hex[4:6], 16))
+
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out.parent / f".{out.name}.{os.getpid()}.tmp"
+    try:
+        try:
+            _render_pango_card(
+                normalized_sample, total_chars, overflow_sample, rgb, w, h, buf_scale, tmp_path
+            )
+        except Exception:
+            _render_pillow_card(
+                normalized_sample, total_chars, overflow_sample, rgb, w, h, buf_scale, tmp_path
+            )
+        os.replace(tmp_path, out)
+        record_thumbnail(ident, out)
+    except OSError:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def render_preview(spec: str, output_path: str, _size_str: str, cache_dir: Path) -> None:
+    """Dispatch rofi -preview-cmd requests for both lazy images and wrapped text cards."""
+    spec = spec.strip()
+    img_match = re.match(r"^cliphist-img-v1:([0-9]+):([a-z0-9._+-]+):([0-9]+)$", spec)
+    if img_match:
+        ident, ext, max_dim_str = img_match.groups()
+        max_dim = max(256, min(2048, int(max_dim_str)))
+        render_image_preview(ident, ext, max_dim, output_path, cache_dir)
+        return
+
+    txt_match = re.match(
+        r"^cliphist-txt-v4:([0-9]+):([0-9a-fA-F]{6}):([0-9]+)x([0-9]+):([0-9]+)$",
+        spec,
+    )
+    if txt_match:
+        ident, fg_hex, w_str, h_str, scale_str = txt_match.groups()
+        w = max(300, min(2048, int(w_str)))
+        h = max(300, min(2048, int(h_str)))
+        buf_scale = max(1, min(4, int(scale_str)))
+        render_text_preview(ident, fg_hex, w, h, buf_scale, output_path)
+
+
+def list_dmenu(_cache_dir: Path, image_only: bool = False) -> None:
+    """List cliphist entries in dmenu format with lazy thumbnail URIs."""
     proc = subprocess.run(["cliphist", "list"], capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         return
 
     lines = proc.stdout.splitlines()
+    spec_env = os.environ.get("CLIPIMG_PREVIEW_SPEC", "").strip()
+    spec_match = re.match(r"^(\d+)x(\d+):(\d+)$", spec_env)
+    if spec_match:
+        buf_w, buf_h, buf_scale = (int(x) for x in spec_match.groups())
+    else:
+        layout = compute_rofi_layout()
+        buf_w, buf_h, buf_scale = layout["buf_w"], layout["buf_h"], layout["buf_scale"]
+    img_max_dim = max(buf_w, buf_h)
+
     image_targets: list[tuple[int, str, str, str, str, str, str]] = []
     for idx, line in enumerate(lines):
         match = IMAGE_RE.match(line)
@@ -292,28 +638,21 @@ def list_dmenu(cache_dir: Path, image_only: bool = False) -> None:
 
     formatted_map: dict[int, str] = {}
     if image_targets:
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            decoded_paths = list(
-                pool.map(lambda item: decode_image(item[1], item[5], cache_dir), image_targets)
-            )
         gc_ts, max_gc_id = load_gc_timestamps()
         now = datetime.now()
-        for (idx, ident, size, fmt, dims, _ext, raw_preview), img_path in zip(
-            image_targets, decoded_paths
-        ):
-            if img_path is None:
-                continue
+        for idx, ident, size, fmt, dims, ext, raw_preview in image_targets:
             time_label, meta_date = format_time_info(ident, gc_ts, max_gc_id, now)
             size_short = compact_size(size)
             dims_display = dims.replace("x", "×")
             if time_label:
-                label = f"{dims_display} · {fmt.upper()} · {size_short} · {time_label}"
+                label = f"🖼️ {dims_display} · {fmt.upper()} · {size_short} · {time_label}"
             else:
-                label = f"{dims_display} · {fmt.upper()} · {size_short}"
+                label = f"🖼️ {dims_display} · {fmt.upper()} · {size_short}"
             meta = f"{ident} {fmt} {dims} {size} {meta_date}".strip()
             formatted_map[idx] = (
-                f"{ident}\t{label}\t{raw_preview}\0icon\x1f{img_path}\x1fmeta\x1f{meta}"
+                f"{ident}\t{label}\t{raw_preview}"
+                f"\0icon\x1fthumbnail://cliphist-img-v1:{ident}:{ext}:{img_max_dim}"
+                f"\x1fmeta\x1f{meta}"
             )
 
     if image_only:
@@ -323,10 +662,19 @@ def list_dmenu(cache_dir: Path, image_only: bool = False) -> None:
                 print(out)
         return
 
+    fg_hex = read_rofi_fg_hex()
     for idx, line in enumerate(lines):
         out = formatted_map.get(idx)
         if out is not None:
             print(out)
+        elif "\t" in line:
+            ident = line.split("\t", 1)[0]
+            if ident.isdigit():
+                print(
+                    f"{line}\0icon\x1fthumbnail://cliphist-txt-v4:{ident}:{fg_hex}:{buf_w}x{buf_h}:{buf_scale}"
+                )
+            else:
+                print(line)
         else:
             print(line)
 
@@ -363,19 +711,48 @@ def open_preview(img_path: Path) -> None:
         spawn_detached(["satty", "--default-hide-toolbars", "-f", str(img_path)])
 
 
+def open_editor(img_path: Path) -> None:
+    """Open an image in satty annotation tool (falling back to open_preview)."""
+    if shutil.which("satty"):
+        spawn_detached(["satty", "-f", str(img_path)])
+    else:
+        open_preview(img_path)
+
+
 def main() -> int:
     cache_dir = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "cliphist"
+
+    if len(sys.argv) >= 2 and sys.argv[1] == "--layout":
+        border_px = 2
+        if len(sys.argv) >= 3:
+            try:
+                border_px = max(0, int(sys.argv[2]))
+            except ValueError:
+                pass
+        layout = compute_rofi_layout(border_px)
+        print(
+            f"{layout['win_w']} {layout['win_h']} {layout['left_w']} {layout['lines']} "
+            f"{layout['icon_size']} {layout['buf_w']} {layout['buf_h']} {layout['buf_scale']}"
+        )
+        return 0
+
+    if len(sys.argv) >= 5 and sys.argv[1] == "--render-preview":
+        render_preview(sys.argv[2], sys.argv[3], sys.argv[4], cache_dir)
+        return 0
 
     if len(sys.argv) >= 2 and sys.argv[1] == "--dmenu":
         list_dmenu(cache_dir, image_only=("--image-only" in sys.argv[2:]))
         return 0
 
-    if len(sys.argv) >= 4 and sys.argv[1] == "--preview":
-        ident, ext = sys.argv[2], sys.argv[3].lower()
+    if len(sys.argv) >= 4 and sys.argv[1] in ("--preview", "--edit"):
+        action, ident, ext = sys.argv[1], sys.argv[2], sys.argv[3].lower()
         if ident.isdigit() and ext.isalnum():
             img_path = decode_image(ident, ext, cache_dir)
             if img_path is not None:
-                open_preview(img_path)
+                if action == "--edit":
+                    open_editor(img_path)
+                else:
+                    open_preview(img_path)
         return 0
 
     retv = os.environ.get("ROFI_RETV", "")

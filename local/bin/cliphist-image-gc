@@ -32,6 +32,11 @@ RETENTION_FILE = Path(
         Path.home() / ".config/cliphist/image-ttl-days",
     )
 )
+THUMBS_MANIFEST = Path.home() / ".local/state/rofi-clipimg-thumbs.tsv"
+THUMBS_ROOT = (Path.home() / ".cache/thumbnails").resolve()
+THUMB_TTL_SEC = 7 * 86400
+THUMB_MAX_FILES = 200
+RUNTIME_TTL_SEC = 86400
 
 
 def configured_ttl():
@@ -111,6 +116,94 @@ def delete_ids(ids):
     raise RuntimeError(f"cliphist delete failed: {last_err}")
 
 
+def prune_preview_caches(live_ids: set[str], now: int, dry_run: bool) -> tuple[int, int]:
+    """Prune stale runtime decoded images and tracked rofi preview thumbnails."""
+    runtime_pruned = 0
+    runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "cliphist"
+    if runtime_dir.is_dir():
+        for entry in runtime_dir.iterdir():
+            if not entry.is_file():
+                continue
+            m = re.match(r"^(\d+)\.[^.]+$", entry.name)
+            if not m:
+                continue
+            ident = m.group(1)
+            try:
+                st = entry.stat()
+            except OSError:
+                continue
+            if ident not in live_ids or (now - st.st_mtime) >= RUNTIME_TTL_SEC:
+                runtime_pruned += 1
+                if not dry_run:
+                    try:
+                        entry.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
+    thumb_pruned = 0
+    if THUMBS_MANIFEST.exists():
+        records: dict[str, tuple[str, int]] = {}
+        try:
+            content = THUMBS_MANIFEST.read_text(encoding="utf-8")
+        except OSError:
+            content = ""
+        for line in content.splitlines():
+            parts = line.split("\t")
+            if len(parts) != 3:
+                continue
+            ident, raw_path, ts_str = parts
+            if not ident.isdigit() or not ts_str.isdigit():
+                continue
+            ts = int(ts_str)
+            p = Path(raw_path)
+            try:
+                resolved = p.resolve()
+                if not resolved.is_relative_to(THUMBS_ROOT) or not resolved.is_file():
+                    continue
+            except OSError:
+                continue
+            key = str(resolved)
+            prev = records.get(key)
+            if prev is None or ts > prev[1]:
+                records[key] = (ident, ts)
+
+        keep: list[tuple[str, str, int]] = []
+        evict: list[Path] = []
+        for path_str, (ident, ts) in records.items():
+            if ident not in live_ids or (now - ts) >= THUMB_TTL_SEC:
+                evict.append(Path(path_str))
+            else:
+                keep.append((ident, path_str, ts))
+
+        keep.sort(key=lambda item: item[2], reverse=True)
+        if len(keep) > THUMB_MAX_FILES:
+            for _ident, path_str, _ts in keep[THUMB_MAX_FILES:]:
+                evict.append(Path(path_str))
+            keep = keep[:THUMB_MAX_FILES]
+
+        thumb_pruned = len(evict)
+        if not dry_run:
+            for p in evict:
+                try:
+                    p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            tmp = THUMBS_MANIFEST.with_name(THUMBS_MANIFEST.name + ".tmp")
+            try:
+                THUMBS_MANIFEST.parent.mkdir(parents=True, exist_ok=True)
+                with tmp.open("w", encoding="utf-8") as fh:
+                    for ident, path_str, ts in keep:
+                        fh.write(f"{ident}\t{path_str}\t{ts}\n")
+                os.replace(tmp, THUMBS_MANIFEST)
+            except OSError:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    return runtime_pruned, thumb_pruned
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
@@ -151,17 +244,18 @@ def main():
         f"entries={len(entries)} images={len(images)} text={texts} "
         f"tracked={len(state)} expired={len(expired)} ttl={ttl_label}"
     )
-    if args.dry_run:
-        if expired:
-            print("would delete image ids:", " ".join(expired))
-        return
-
     if expired:
         delete_ids(expired)
         for ident in expired:
             state.pop(ident, None)
         print(f"deleted {len(expired)} image entries")
-    save_state(state)
+    if not args.dry_run:
+        save_state(state)
+
+    live_ids = {ident for ident, _ in entries} - set(expired)
+    runtime_pruned, thumb_pruned = prune_preview_caches(live_ids, now, args.dry_run)
+    if runtime_pruned + thumb_pruned > 0:
+        print(f"pruned runtime_cache={runtime_pruned} thumbnails={thumb_pruned}")
 
 
 if __name__ == "__main__":

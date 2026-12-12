@@ -422,8 +422,8 @@ binds {
     Super+Shift+E hotkey-overlay-title="文件搜索" { spawn-sh "hyde-shell rofilaunch f"; }  // 文件搜索
     Super+comma hotkey-overlay-title="Emoji 选择" { spawn-sh "hyde-shell emoji-picker"; }    // emoji
     Super+period hotkey-overlay-title="符号选择" { spawn-sh "hyde-shell glyph-picker"; }   // 符号
-    Super+V hotkey-overlay-title="剪贴板历史" { spawn-sh "hyde-shell cliphist -c"; }         // 剪贴板
-    Super+Shift+V hotkey-overlay-title="剪贴板管理" { spawn-sh "hyde-shell cliphist"; }      // 剪贴板管理
+    Super+V hotkey-overlay-title="剪贴板历史" { spawn-sh "~/.local/bin/cliphist-menu -c"; }         // 剪贴板
+    Super+Shift+V hotkey-overlay-title="剪贴板管理" { spawn-sh "~/.local/bin/cliphist-menu"; }      // 剪贴板管理
     Super+Shift+A hotkey-overlay-title="选择启动器" { spawn-sh "hyde-shell rofilaunch"; }    // 选择启动器
     Super+Shift+K hotkey-overlay-title="计算器" { spawn-sh "hyde-shell calculator"; }    // 计算器
     Super+Shift+slash hotkey-overlay-title="网页搜索" { spawn-sh "hyde-shell rofi.websearch"; } // 网页搜索
