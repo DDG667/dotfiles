@@ -27,6 +27,38 @@ namespace {
 
 constexpr int kRecoloredRole = Qt::UserRole + 777;
 
+QPalette makeTokyoNightPalette() {
+    QPalette pal;
+    const QColor winBg(0x24, 0x28, 0x3b);
+    const QColor baseBg(0x1d, 0x20, 0x2f);
+    const QColor fg(0xc0, 0xca, 0xf5);
+    const QColor btnBg(0x2f, 0x35, 0x4d);
+    const QColor accent(0x52, 0x8b, 0xff);
+    const QColor linkCol(0x7a, 0xa2, 0xf7);
+    const QColor muted(0x56, 0x5f, 0x89);
+    const QColor white(0xff, 0xff, 0xff);
+
+    pal.setColor(QPalette::Window, winBg);
+    pal.setColor(QPalette::WindowText, fg);
+    pal.setColor(QPalette::Base, baseBg);
+    pal.setColor(QPalette::AlternateBase, winBg);
+    pal.setColor(QPalette::ToolTipBase, baseBg);
+    pal.setColor(QPalette::ToolTipText, fg);
+    pal.setColor(QPalette::Text, fg);
+    pal.setColor(QPalette::Button, btnBg);
+    pal.setColor(QPalette::ButtonText, fg);
+    pal.setColor(QPalette::BrightText, white);
+    pal.setColor(QPalette::Link, linkCol);
+    pal.setColor(QPalette::Highlight, accent);
+    pal.setColor(QPalette::HighlightedText, white);
+    pal.setColor(QPalette::PlaceholderText, muted);
+
+    pal.setColor(QPalette::Disabled, QPalette::Text, muted);
+    pal.setColor(QPalette::Disabled, QPalette::WindowText, muted);
+    pal.setColor(QPalette::Disabled, QPalette::ButtonText, muted);
+    return pal;
+}
+
 QImage recolorImage(const QImage &src) {
     if (src.isNull())
         return src;
@@ -107,7 +139,7 @@ protected:
         if (w <= 0 || h <= 0)
             return;
 
-        // Detect light canvas background from corners
+        // Detect canvas background from corners
         const int cx[4] = {
             std::min(1, w - 1),
             std::max(0, w - 2),
@@ -122,8 +154,12 @@ protected:
         };
 
         bool foundLight = false;
-        int bestSum = -1;
+        int bestLightSum = -1;
+        bool foundDark = false;
+        int bestDarkSum = -1;
         int bgR = 255, bgG = 255, bgB = 255;
+        int darkBgR = 36, darkBgG = 40, darkBgB = 59;
+
         for (int i = 0; i < 4; ++i) {
             const QRgb c = img.pixel(cx[i], cy[i]);
             const int r = qRed(c);
@@ -131,89 +167,132 @@ protected:
             const int b = qBlue(c);
             if (std::min({r, g, b}) >= 160) {
                 const int sum = r + g + b;
-                if (sum > bestSum) {
-                    bestSum = sum;
+                if (sum > bestLightSum) {
+                    bestLightSum = sum;
                     bgR = r;
                     bgG = g;
                     bgB = b;
                     foundLight = true;
                 }
+            } else if (std::max({r, g, b}) < 120) {
+                const int sum = r + g + b;
+                if (sum > bestDarkSum) {
+                    bestDarkSum = sum;
+                    darkBgR = r;
+                    darkBgG = g;
+                    darkBgB = b;
+                    foundDark = true;
+                }
             }
         }
 
-        if (!foundLight) {
-            const QTransform saved = painter->worldTransform();
-            painter->setWorldTransform(QTransform());
-            painter->drawImage(offset, img);
-            painter->setWorldTransform(saved);
-            return;
-        }
-
-        // Target KiCad onedark-pro-darker background (#23272e)
+        // Target KiCad onedark-pro-darker background (#23272e) and Tokyo Night text (#c0caf5)
         constexpr int kBgR = 35;
         constexpr int kBgG = 39;
         constexpr int kBgB = 46;
-        const int safeBgR = std::max(1, bgR);
-        const int safeBgG = std::max(1, bgG);
-        const int safeBgB = std::max(1, bgB);
+        constexpr int kFgR = 192;
+        constexpr int kFgG = 202;
+        constexpr int kFgB = 245;
 
-        for (int y = 0; y < h; ++y) {
-            QRgb *line = reinterpret_cast<QRgb *>(img.scanLine(y));
-            for (int x = 0; x < w; ++x) {
-                const QRgb px = line[x];
-                const int a = qAlpha(px);
-                if (a == 0)
-                    continue;
-                const int r = qRed(px);
-                const int g = qGreen(px);
-                const int b = qBlue(px);
+        if (foundLight) {
+            const int safeBgR = std::max(1, bgR);
+            const int safeBgG = std::max(1, bgG);
+            const int safeBgB = std::max(1, bgB);
 
-                if (r == bgR && g == bgG && b == bgB) {
-                    line[x] = qRgba(kBgR, kBgG, kBgB, a);
-                    continue;
+            for (int y = 0; y < h; ++y) {
+                QRgb *line = reinterpret_cast<QRgb *>(img.scanLine(y));
+                for (int x = 0; x < w; ++x) {
+                    const QRgb px = line[x];
+                    const int a = qAlpha(px);
+                    if (a == 0)
+                        continue;
+                    const int r = qRed(px);
+                    const int g = qGreen(px);
+                    const int b = qBlue(px);
+
+                    if (r == bgR && g == bgG && b == bgB) {
+                        line[x] = qRgba(kBgR, kBgG, kBgB, a);
+                        continue;
+                    }
+
+                    const int dr = std::clamp((bgR - r) * 255 / safeBgR, 0, 255);
+                    const int dg = std::clamp((bgG - g) * 255 / safeBgG, 0, 255);
+                    const int db = std::clamp((bgB - b) * 255 / safeBgB, 0, 255);
+                    const int ink = std::max({dr, dg, db});
+
+                    if (ink <= 3) {
+                        line[x] = qRgba(kBgR, kBgG, kBgB, a);
+                        continue;
+                    }
+
+                    const int chroma = ink - std::min({dr, dg, db});
+                    int tr = kFgR, tg = kFgG, tb = kFgB;
+
+                    if (chroma >= std::max(14, ink / 5)) {
+                        const int tol = std::max(28, ink / 3);
+                        if (db <= dr && db <= dg && std::abs(dr - dg) <= tol) {
+                            // Blue ink -> #61afef
+                            tr = 97; tg = 175; tb = 239;
+                        } else if (dr <= dg && dr <= db && std::abs(dg - db) <= tol) {
+                            // Red/maroon ink -> #e06c75
+                            tr = 224; tg = 108; tb = 117;
+                        } else if (dg <= dr && dg <= db && std::abs(dr - db) <= tol) {
+                            // Green ink -> #98c379
+                            tr = 152; tg = 195; tb = 121;
+                        } else if (db >= dr && db >= dg) {
+                            // Yellow/orange ink -> #e5c07b
+                            tr = 229; tg = 192; tb = 123;
+                        } else if (dg >= dr && dg >= db) {
+                            // Purple/magenta ink -> #c678dd
+                            tr = 198; tg = 120; tb = 221;
+                        } else {
+                            // Cyan/teal ink -> #56b6c2
+                            tr = 86; tg = 182; tb = 194;
+                        }
+                    }
+
+                    const int outR = kBgR + (tr - kBgR) * ink / 255;
+                    const int outG = kBgG + (tg - kBgG) * ink / 255;
+                    const int outB = kBgB + (tb - kBgB) * ink / 255;
+                    line[x] = qRgba(outR, outG, outB, a);
                 }
+            }
+        } else if (foundDark) {
+            const int bgLuma = std::max(1, (darkBgR * 299 + darkBgG * 587 + darkBgB * 114) / 1000);
+            for (int y = 0; y < h; ++y) {
+                QRgb *line = reinterpret_cast<QRgb *>(img.scanLine(y));
+                for (int x = 0; x < w; ++x) {
+                    const QRgb px = line[x];
+                    const int a = qAlpha(px);
+                    if (a == 0)
+                        continue;
+                    const int r = qRed(px);
+                    const int g = qGreen(px);
+                    const int b = qBlue(px);
 
-                const int dr = std::clamp((bgR - r) * 255 / safeBgR, 0, 255);
-                const int dg = std::clamp((bgG - g) * 255 / safeBgG, 0, 255);
-                const int db = std::clamp((bgB - b) * 255 / safeBgB, 0, 255);
-                const int ink = std::max({dr, dg, db});
-
-                if (ink <= 3) {
-                    line[x] = qRgba(kBgR, kBgG, kBgB, a);
-                    continue;
-                }
-
-                const int chroma = ink - std::min({dr, dg, db});
-                // Default target: KiCad One Dark foreground (#abb2bf)
-                int tr = 171, tg = 178, tb = 191;
-
-                if (chroma >= std::max(14, ink / 5)) {
-                    const int tol = std::max(28, ink / 3);
-                    if (db <= dr && db <= dg && std::abs(dr - dg) <= tol) {
-                        // Blue ink -> #61afef
-                        tr = 97; tg = 175; tb = 239;
-                    } else if (dr <= dg && dr <= db && std::abs(dg - db) <= tol) {
-                        // Red/maroon ink -> #e06c75
-                        tr = 224; tg = 108; tb = 117;
-                    } else if (dg <= dr && dg <= db && std::abs(dr - db) <= tol) {
-                        // Green ink -> #98c379
-                        tr = 152; tg = 195; tb = 121;
-                    } else if (db >= dr && db >= dg) {
-                        // Yellow/orange ink -> #e5c07b
-                        tr = 229; tg = 192; tb = 123;
-                    } else if (dg >= dr && dg >= db) {
-                        // Purple/magenta ink -> #c678dd
-                        tr = 198; tg = 120; tb = 221;
-                    } else {
-                        // Cyan/teal ink -> #56b6c2
-                        tr = 86; tg = 182; tb = 194;
+                    if (std::abs(r - darkBgR) <= 6 &&
+                        std::abs(g - darkBgG) <= 6 &&
+                        std::abs(b - darkBgB) <= 6) {
+                        line[x] = qRgba(kBgR, kBgG, kBgB, a);
+                    } else if (b > darkBgB + 25 && g > darkBgG + 25 && r < darkBgR + 20) {
+                        line[x] = qRgba(86, 182, 194, a);
+                    } else if (r > darkBgR + 25 && b > darkBgB + 25 && g < darkBgG + 20) {
+                        line[x] = qRgba(198, 120, 221, a);
+                    } else if (b > darkBgB + 25 && r < darkBgR + 20 && g < darkBgG + 20) {
+                        line[x] = qRgba(97, 175, 239, a);
+                    } else if (r > darkBgR + 25 && g < darkBgG + 20 && b < darkBgB + 20) {
+                        line[x] = qRgba(224, 108, 117, a);
+                    } else if (g > darkBgG + 25 && r < darkBgR + 20 && b < darkBgB + 20) {
+                        line[x] = qRgba(152, 195, 121, a);
+                    } else if (r <= darkBgR && g <= darkBgG && b <= darkBgB) {
+                        const int luma = (r * 299 + g * 587 + b * 114) / 1000;
+                        const int t = std::clamp((bgLuma - luma) * 255 / bgLuma, 0, 255);
+                        const int outR = kBgR + (kFgR - kBgR) * t / 255;
+                        const int outG = kBgG + (kFgG - kBgG) * t / 255;
+                        const int outB = kBgB + (kFgB - kBgB) * t / 255;
+                        line[x] = qRgba(outR, outG, outB, a);
                     }
                 }
-
-                const int outR = kBgR + (tr - kBgR) * ink / 255;
-                const int outG = kBgG + (tg - kBgG) * ink / 255;
-                const int outB = kBgB + (tb - kBgB) * ink / 255;
-                line[x] = qRgba(outR, outG, outB, a);
             }
         }
 
@@ -230,43 +309,12 @@ class QucsTokyoNightStyle final : public QProxyStyle {
     Q_OBJECT
 public:
     QucsTokyoNightStyle() : QProxyStyle(QStringLiteral("Fusion")) {
-        ensureAppFilter(qApp);
+        applyPaletteAndFilter(qApp);
     }
 
     void polish(QApplication *app) override {
         QProxyStyle::polish(app);
-        ensureAppFilter(app);
-    }
-
-    void polish(QPalette &pal) override {
-        QProxyStyle::polish(pal);
-        const QColor winBg(0x24, 0x28, 0x3b);
-        const QColor baseBg(0x1d, 0x20, 0x2f);
-        const QColor fg(0xc0, 0xca, 0xf5);
-        const QColor btnBg(0x2f, 0x35, 0x4d);
-        const QColor accent(0x52, 0x8b, 0xff);
-        const QColor linkCol(0x7a, 0xa2, 0xf7);
-        const QColor muted(0x56, 0x5f, 0x89);
-        const QColor white(0xff, 0xff, 0xff);
-
-        pal.setColor(QPalette::Window, winBg);
-        pal.setColor(QPalette::WindowText, fg);
-        pal.setColor(QPalette::Base, baseBg);
-        pal.setColor(QPalette::AlternateBase, winBg);
-        pal.setColor(QPalette::ToolTipBase, baseBg);
-        pal.setColor(QPalette::ToolTipText, fg);
-        pal.setColor(QPalette::Text, fg);
-        pal.setColor(QPalette::Button, btnBg);
-        pal.setColor(QPalette::ButtonText, fg);
-        pal.setColor(QPalette::BrightText, white);
-        pal.setColor(QPalette::Link, linkCol);
-        pal.setColor(QPalette::Highlight, accent);
-        pal.setColor(QPalette::HighlightedText, white);
-        pal.setColor(QPalette::PlaceholderText, muted);
-
-        pal.setColor(QPalette::Disabled, QPalette::Text, muted);
-        pal.setColor(QPalette::Disabled, QPalette::WindowText, muted);
-        pal.setColor(QPalette::Disabled, QPalette::ButtonText, muted);
+        applyPaletteAndFilter(app);
     }
 
     void polish(QWidget *w) override {
@@ -298,9 +346,16 @@ protected:
 
 private:
     bool m_filterInstalled = false;
+    bool m_paletteApplied = false;
 
-    void ensureAppFilter(QApplication *app) {
-        if (app && !m_filterInstalled) {
+    void applyPaletteAndFilter(QApplication *app) {
+        if (!app)
+            return;
+        if (!m_paletteApplied) {
+            m_paletteApplied = true;
+            app->setPalette(makeTokyoNightPalette());
+        }
+        if (!m_filterInstalled) {
             app->installEventFilter(this);
             m_filterInstalled = true;
         }
@@ -316,11 +371,15 @@ private:
                lower.contains(QStringLiteral("background-color:white"));
     }
 
+    static bool isSchematicContainer(const QWidget *w) {
+        return w && (w->inherits("Schematic") || w->inherits("Q3ScrollView"));
+    }
+
     void attachSchematicDarkEffect(QWidget *w) {
         if (!w)
             return;
         if (QWidget *parent = w->parentWidget()) {
-            if (parent->inherits("Schematic")) {
+            if (isSchematicContainer(parent)) {
                 if (qobject_cast<QScrollBar *>(w) ||
                     qobject_cast<QLineEdit *>(w) ||
                     qobject_cast<QAbstractButton *>(w) ||
@@ -333,7 +392,7 @@ private:
                 }
             }
         }
-        if (w->inherits("Schematic")) {
+        if (isSchematicContainer(w)) {
             const auto children = w->findChildren<QWidget *>(Qt::FindDirectChildrenOnly);
             for (QWidget *child : children)
                 attachSchematicDarkEffect(child);
@@ -372,7 +431,7 @@ private:
             lw->setProperty("_qtn_fixing", true);
             lw->setStyleSheet(QStringLiteral(
                 "QListWidget {"
-                "  background-color: #1d202f;"
+                "  background-color: #23272e;"
                 "  color: #c0caf5;"
                 "  outline: none;"
                 "  padding: 2px;"
