@@ -675,10 +675,20 @@ QTextEdit {{
     selection-background-color: {editor_sel};
     selection-color: #ffffff;
 }}
+
+/* Inline schematic label editor rendered inside SchematicDarkEffect */
+Schematic QLineEdit {{
+    background-color: #ffffff;
+    color: #000000;
+    border: 1px solid #000080;
+    selection-background-color: #000080;
+    selection-color: #ffffff;
+}}
 """
 
 
 def update_qucs_conf(
+    home: Path,
     conf_path: Path,
     sch: dict[str, str],
     qucs_bg: str,
@@ -686,8 +696,10 @@ def update_qucs_conf(
     dry_run: bool,
     no_backup: bool,
 ) -> None:
+    plugin_so = home / ".local" / "lib" / "qt6" / "plugins" / "styles" / "libqucstokyonight.so"
+    app_style = "QucsTokyoNight" if plugin_so.is_file() else "Fusion"
     updates = {
-        "AppStyle": "Fusion",
+        "AppStyle": app_style,
         "BGColor": qucs_bg.lower(),
         "GridColor": qucs_grid.lower(),
         "GraphAntiAliasing": "true",
@@ -791,7 +803,7 @@ def sync_qucs(
         print(f"[WARN] qucs-s is currently running; skipped modifying {conf_path} (restart qucs-s to load updated QSS/plugin)", file=sys.stderr)
         return
 
-    update_qucs_conf(conf_path, sch, qucs_bg, qucs_grid, dry_run, no_backup)
+    update_qucs_conf(home, conf_path, sch, qucs_bg, qucs_grid, dry_run, no_backup)
 
 
 def sync_lceda(
@@ -1004,8 +1016,8 @@ def main() -> int:
     parser.add_argument("--lceda", action="store_true", help="Sync LCEDA-Pro only")
     parser.add_argument("--qucs", action="store_true", help="Sync Qucs-S only")
     parser.add_argument("--all", action="store_true", help="Sync both LCEDA-Pro and Qucs-S (default)")
-    parser.add_argument("--qucs-bg", type=validate_hex, default="#c8d0dc", help="Qucs-S schematic BGColor (default: #c8d0dc)")
-    parser.add_argument("--qucs-grid", type=validate_hex, default="#a4aebf", help="Qucs-S schematic GridColor (default: #a4aebf)")
+    parser.add_argument("--qucs-bg", type=validate_hex, default="#ffffff", help="Qucs-S schematic BGColor (default: #ffffff)")
+    parser.add_argument("--qucs-grid", type=validate_hex, default="#d2d6de", help="Qucs-S schematic GridColor (default: #d2d6de)")
     parser.add_argument("--dry-run", action="store_true", help="Preview changes without writing files")
     parser.add_argument("--no-backup", action="store_true", help="Skip creating .bak-sync backups")
     args = parser.parse_args()

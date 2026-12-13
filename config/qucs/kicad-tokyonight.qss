@@ -381,3 +381,12 @@ QTextEdit {
     selection-background-color: #3e434b;
     selection-color: #ffffff;
 }
+
+/* Inline schematic label editor rendered inside SchematicDarkEffect */
+Schematic QLineEdit {
+    background-color: #ffffff;
+    color: #000000;
+    border: 1px solid #000080;
+    selection-background-color: #000080;
+    selection-color: #ffffff;
+}

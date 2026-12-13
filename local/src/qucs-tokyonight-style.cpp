@@ -1,19 +1,27 @@
+#include <QAbstractButton>
 #include <QAbstractItemModel>
 #include <QApplication>
 #include <QColor>
+#include <QComboBox>
 #include <QEvent>
+#include <QGraphicsEffect>
 #include <QIcon>
 #include <QImage>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QListWidgetItem>
 #include <QModelIndex>
+#include <QPainter>
 #include <QPalette>
 #include <QPixmap>
 #include <QProxyStyle>
+#include <QScrollBar>
 #include <QStylePlugin>
+#include <QTransform>
 #include <QWidget>
 
 #include <algorithm>
+#include <cmath>
 
 namespace {
 
@@ -82,6 +90,140 @@ QIcon recolorDarkIcon(const QIcon &icon) {
     return out.isNull() ? icon : out;
 }
 
+class SchematicDarkEffect final : public QGraphicsEffect {
+public:
+    explicit SchematicDarkEffect(QObject *parent = nullptr) : QGraphicsEffect(parent) {}
+
+protected:
+    void draw(QPainter *painter) override {
+        QPoint offset;
+        QPixmap pm = sourcePixmap(Qt::DeviceCoordinates, &offset, QGraphicsEffect::NoPad);
+        if (pm.isNull())
+            return;
+
+        QImage img = pm.toImage().convertToFormat(QImage::Format_ARGB32);
+        const int w = img.width();
+        const int h = img.height();
+        if (w <= 0 || h <= 0)
+            return;
+
+        // Detect light canvas background from corners
+        const int cx[4] = {
+            std::min(1, w - 1),
+            std::max(0, w - 2),
+            std::min(1, w - 1),
+            std::max(0, w - 2),
+        };
+        const int cy[4] = {
+            std::min(1, h - 1),
+            std::min(1, h - 1),
+            std::max(0, h - 2),
+            std::max(0, h - 2),
+        };
+
+        bool foundLight = false;
+        int bestSum = -1;
+        int bgR = 255, bgG = 255, bgB = 255;
+        for (int i = 0; i < 4; ++i) {
+            const QRgb c = img.pixel(cx[i], cy[i]);
+            const int r = qRed(c);
+            const int g = qGreen(c);
+            const int b = qBlue(c);
+            if (std::min({r, g, b}) >= 160) {
+                const int sum = r + g + b;
+                if (sum > bestSum) {
+                    bestSum = sum;
+                    bgR = r;
+                    bgG = g;
+                    bgB = b;
+                    foundLight = true;
+                }
+            }
+        }
+
+        if (!foundLight) {
+            const QTransform saved = painter->worldTransform();
+            painter->setWorldTransform(QTransform());
+            painter->drawImage(offset, img);
+            painter->setWorldTransform(saved);
+            return;
+        }
+
+        // Target KiCad onedark-pro-darker background (#23272e)
+        constexpr int kBgR = 35;
+        constexpr int kBgG = 39;
+        constexpr int kBgB = 46;
+        const int safeBgR = std::max(1, bgR);
+        const int safeBgG = std::max(1, bgG);
+        const int safeBgB = std::max(1, bgB);
+
+        for (int y = 0; y < h; ++y) {
+            QRgb *line = reinterpret_cast<QRgb *>(img.scanLine(y));
+            for (int x = 0; x < w; ++x) {
+                const QRgb px = line[x];
+                const int a = qAlpha(px);
+                if (a == 0)
+                    continue;
+                const int r = qRed(px);
+                const int g = qGreen(px);
+                const int b = qBlue(px);
+
+                if (r == bgR && g == bgG && b == bgB) {
+                    line[x] = qRgba(kBgR, kBgG, kBgB, a);
+                    continue;
+                }
+
+                const int dr = std::clamp((bgR - r) * 255 / safeBgR, 0, 255);
+                const int dg = std::clamp((bgG - g) * 255 / safeBgG, 0, 255);
+                const int db = std::clamp((bgB - b) * 255 / safeBgB, 0, 255);
+                const int ink = std::max({dr, dg, db});
+
+                if (ink <= 3) {
+                    line[x] = qRgba(kBgR, kBgG, kBgB, a);
+                    continue;
+                }
+
+                const int chroma = ink - std::min({dr, dg, db});
+                // Default target: KiCad One Dark foreground (#abb2bf)
+                int tr = 171, tg = 178, tb = 191;
+
+                if (chroma >= std::max(14, ink / 5)) {
+                    const int tol = std::max(28, ink / 3);
+                    if (db <= dr && db <= dg && std::abs(dr - dg) <= tol) {
+                        // Blue ink -> #61afef
+                        tr = 97; tg = 175; tb = 239;
+                    } else if (dr <= dg && dr <= db && std::abs(dg - db) <= tol) {
+                        // Red/maroon ink -> #e06c75
+                        tr = 224; tg = 108; tb = 117;
+                    } else if (dg <= dr && dg <= db && std::abs(dr - db) <= tol) {
+                        // Green ink -> #98c379
+                        tr = 152; tg = 195; tb = 121;
+                    } else if (db >= dr && db >= dg) {
+                        // Yellow/orange ink -> #e5c07b
+                        tr = 229; tg = 192; tb = 123;
+                    } else if (dg >= dr && dg >= db) {
+                        // Purple/magenta ink -> #c678dd
+                        tr = 198; tg = 120; tb = 221;
+                    } else {
+                        // Cyan/teal ink -> #56b6c2
+                        tr = 86; tg = 182; tb = 194;
+                    }
+                }
+
+                const int outR = kBgR + (tr - kBgR) * ink / 255;
+                const int outG = kBgG + (tg - kBgG) * ink / 255;
+                const int outB = kBgB + (tb - kBgB) * ink / 255;
+                line[x] = qRgba(outR, outG, outB, a);
+            }
+        }
+
+        const QTransform saved = painter->worldTransform();
+        painter->setWorldTransform(QTransform());
+        painter->drawImage(offset, img);
+        painter->setWorldTransform(saved);
+    }
+};
+
 }  // namespace
 
 class QucsTokyoNightStyle final : public QProxyStyle {
@@ -131,16 +273,22 @@ public:
         QProxyStyle::polish(w);
         if (auto *lw = qobject_cast<QListWidget *>(w))
             fixWhiteListWidget(lw);
+        attachSchematicDarkEffect(w);
     }
 
 protected:
     bool eventFilter(QObject *obj, QEvent *ev) override {
         switch (ev->type()) {
         case QEvent::StyleChange:
+            if (auto *lw = qobject_cast<QListWidget *>(obj))
+                fixWhiteListWidget(lw);
+            break;
         case QEvent::Polish:
         case QEvent::Show:
             if (auto *lw = qobject_cast<QListWidget *>(obj))
                 fixWhiteListWidget(lw);
+            if (auto *w = qobject_cast<QWidget *>(obj))
+                attachSchematicDarkEffect(w);
             break;
         default:
             break;
@@ -166,6 +314,30 @@ private:
                lower.contains(QStringLiteral("background:white")) ||
                lower.contains(QStringLiteral("background-color: white")) ||
                lower.contains(QStringLiteral("background-color:white"));
+    }
+
+    void attachSchematicDarkEffect(QWidget *w) {
+        if (!w)
+            return;
+        if (QWidget *parent = w->parentWidget()) {
+            if (parent->inherits("Schematic")) {
+                if (qobject_cast<QScrollBar *>(w) ||
+                    qobject_cast<QLineEdit *>(w) ||
+                    qobject_cast<QAbstractButton *>(w) ||
+                    qobject_cast<QComboBox *>(w)) {
+                    return;
+                }
+                if (!w->graphicsEffect() && !w->property("_qtn_dark_canvas").toBool()) {
+                    w->setProperty("_qtn_dark_canvas", true);
+                    w->setGraphicsEffect(new SchematicDarkEffect(w));
+                }
+            }
+        }
+        if (w->inherits("Schematic")) {
+            const auto children = w->findChildren<QWidget *>(Qt::FindDirectChildrenOnly);
+            for (QWidget *child : children)
+                attachSchematicDarkEffect(child);
+        }
     }
 
     void recolorListItems(QListWidget *lw, int first, int last) {

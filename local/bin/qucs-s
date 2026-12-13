@@ -7,7 +7,19 @@ for arg in "$@"; do
     esac
 done
 PLUGIN_DIR="$HOME/.local/lib/qt6/plugins"
+CONF_FILE="$HOME/.config/qucs/qucs_s.conf"
 if [ -f "$PLUGIN_DIR/styles/libqucstokyonight.so" ]; then
+    if [ -f "$CONF_FILE" ] && ! pgrep -f '^/usr/bin/qucs-s([[:space:]]|$)' >/dev/null 2>&1; then
+        if ! grep -qx 'AppStyle=QucsTokyoNight' "$CONF_FILE" 2>/dev/null; then
+            tmp_conf="${CONF_FILE}.tmp.$$"
+            awk '
+                BEGIN { done = 0 }
+                /^AppStyle=/ { print "AppStyle=QucsTokyoNight"; done = 1; next }
+                { print }
+                END { if (!done) print "AppStyle=QucsTokyoNight" }
+            ' "$CONF_FILE" > "$tmp_conf" && mv "$tmp_conf" "$CONF_FILE"
+        fi
+    fi
     export QT_PLUGIN_PATH="$PLUGIN_DIR${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
     exec /usr/bin/qucs-s -style QucsTokyoNight -stylesheet "$HOME/.config/qucs/kicad-tokyonight.qss" "$@"
 fi
