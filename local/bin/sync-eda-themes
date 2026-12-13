@@ -1,0 +1,1035 @@
+#!/usr/bin/env python3
+"""Synchronize LCEDA-Pro and Qucs-S themes from the active KiCad & GTK3 theme."""
+
+from __future__ import annotations
+
+import argparse
+import configparser
+import copy
+import datetime
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+
+ONEDARK_PRO_DARKER_FALLBACK: dict[str, str] = {
+    "anchor": "#528BFF",
+    "aux_items": "#ABB2BF",
+    "background": "#23272E",
+    "brightened": "#E5C07B",
+    "bus": "#61AFEF",
+    "bus_junction": "#61AFEF",
+    "component_body": "#2C313C",
+    "component_outline": "#E06C75",
+    "cursor": "#528BFF",
+    "dnp_marker": "#E06C75",
+    "drag_net_collision": "#E06C75",
+    "erc_error": "#E06C75",
+    "erc_exclusion": "#7F848E",
+    "erc_warning": "#E5C07B",
+    "excluded_from_sim": "#7F848E",
+    "fields": "#C678DD",
+    "grid": "#2C313C",
+    "grid_axes": "#495162",
+    "hidden": "#5C6370",
+    "hovered": "#528BFF",
+    "junction": "#98C379",
+    "label_global": "#E06C75",
+    "label_hier": "#C678DD",
+    "label_local": "#ABB2BF",
+    "netclass_flag": "#D19A66",
+    "no_connect": "#56B6C2",
+    "note": "#61AFEF",
+    "op_currents": "#E06C75",
+    "op_voltages": "#C678DD",
+    "page_limits": "#495162",
+    "pin": "#E06C75",
+    "pin_name": "#56B6C2",
+    "pin_number": "#D19A66",
+    "private_note": "#56B6C2",
+    "reference": "#56B6C2",
+    "rule_area": "#E06C75",
+    "sheet": "#61AFEF",
+    "sheet_fields": "#C678DD",
+    "sheet_filename": "#D19A66",
+    "sheet_label": "#C678DD",
+    "sheet_name": "#56B6C2",
+    "value": "#56B6C2",
+    "wire": "#98C379",
+    "worksheet": "#495162",
+}
+
+KICAD10_PCB_FALLBACK: dict[str, Any] = {
+    "background": "#001023",
+    "grid": "#848484",
+    "grid_axes": "#C2C2C2",
+    "cursor": "#FFFFFF",
+    "f_cu": "#C83434",
+    "b_cu": "#4D7FC4",
+    "in1": "#7FC87F",
+    "in2": "#CE7D2C",
+    "in3": "#4FCBCB",
+    "in4": "#DB628B",
+    "f_silks": "#F2EDA1",
+    "b_silks": "#E8B2A7",
+    "f_mask": "#D864FF",
+    "b_mask": "#02FFEE",
+    "f_paste": "#B4A09A",
+    "b_paste": "#00C2C2",
+    "f_fab": "#AFAFAF",
+    "b_fab": "#585D84",
+    "edge_cuts": "#D0D2CD",
+    "f_crtyd": "#FF26E2",
+    "eco2_user": "#E5C07B",
+    "cmts_user": "#5994DC",
+    "plated_hole": "#1AC4D2",
+    "eco1_user": "#B4DBD2",
+    "ratsnest": "#00F8FF",
+    "drc_error": "#D75B6B",
+}
+
+TOKYO_NIGHT_GTK_FALLBACK: dict[str, str] = {
+    "bg": "#24283b",
+    "base_dark": "#1d202f",
+    "fg": "#c0caf5",
+    "hover": "#2f354d",
+    "active": "#373e5c",
+    "border": "#373c56",
+    "muted": "#565f89",
+    "accent": "#7aa2f7",
+    "select": "#528bff",
+    "tab_inactive": "#a9b1d6",
+}
+
+
+def parse_css_color(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    s = value.strip()
+    if re.fullmatch(r"#[0-9a-fA-F]{6}", s):
+        return s.upper()
+    if re.fullmatch(r"#[0-9a-fA-F]{3}", s):
+        return ("#" + "".join(c * 2 for c in s[1:])).upper()
+    m = re.match(r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)", s)
+    if m:
+        r, g, b = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if m.group(4) is not None and float(m.group(4)) == 0.0 and r == 0 and g == 0 and b == 0:
+            return None
+        return f"#{r:02X}{g:02X}{b:02X}"
+    return None
+
+
+def blend_hex(c1: str, c2: str, ratio: float = 0.5) -> str:
+    r1, g1, b1 = int(c1[1:3], 16), int(c1[3:5], 16), int(c1[5:7], 16)
+    r2, g2, b2 = int(c2[1:3], 16), int(c2[3:5], 16), int(c2[5:7], 16)
+    r = round(r1 + (r2 - r1) * ratio)
+    g = round(g1 + (g2 - g1) * ratio)
+    b = round(b1 + (b2 - b1) * ratio)
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
+def is_process_running(pattern: str) -> bool:
+    res = subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True)
+    return res.returncode == 0
+
+
+def find_kicad_dir(home: Path) -> Path | None:
+    kicad_root = home / ".config" / "kicad"
+    if not kicad_root.is_dir():
+        return None
+    candidates: list[tuple[tuple[int, ...], Path]] = []
+    for child in kicad_root.iterdir():
+        if child.is_dir() and re.fullmatch(r"\d+(?:\.\d+)*", child.name):
+            ver = tuple(int(p) for p in child.name.split("."))
+            candidates.append((ver, child))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
+def load_kicad_color_file(kicad_dir: Path | None, theme_name: str | None) -> dict[str, Any] | None:
+    if not kicad_dir or not theme_name or theme_name == "_builtin_default":
+        return None
+    for colors_dir in (kicad_dir / "colors", Path("/usr/share/kicad/colors")):
+        cand = colors_dir / f"{theme_name}.json"
+        if cand.is_file():
+            try:
+                return json.loads(cand.read_text(encoding="utf-8"))
+            except Exception:
+                return None
+    return None
+
+
+def load_kicad_schematic_palette(kicad_dir: Path | None) -> tuple[dict[str, str], str]:
+    pal = dict(ONEDARK_PRO_DARKER_FALLBACK)
+    theme_name = "onedark-pro-darker"
+    if kicad_dir:
+        ee_path = kicad_dir / "eeschema.json"
+        if ee_path.is_file():
+            try:
+                ee = json.loads(ee_path.read_text(encoding="utf-8"))
+                cfg_theme = ee.get("appearance", {}).get("color_theme")
+                if isinstance(cfg_theme, str) and cfg_theme:
+                    theme_name = cfg_theme
+            except Exception:
+                pass
+        raw = load_kicad_color_file(kicad_dir, theme_name)
+        if not raw and theme_name != "onedark-pro-darker":
+            raw = load_kicad_color_file(kicad_dir, "onedark-pro-darker")
+        if raw and isinstance(raw.get("schematic"), dict):
+            for k, v in raw["schematic"].items():
+                col = parse_css_color(v)
+                if col:
+                    pal[k] = col
+    return pal, theme_name
+
+
+def load_kicad_pcb_palette(kicad_dir: Path | None) -> tuple[dict[str, str], str]:
+    pal = dict(KICAD10_PCB_FALLBACK)
+    theme_name = "_builtin_default"
+    if kicad_dir:
+        pcb_path = kicad_dir / "pcbnew.json"
+        if pcb_path.is_file():
+            try:
+                pcb = json.loads(pcb_path.read_text(encoding="utf-8"))
+                cfg_theme = pcb.get("appearance", {}).get("color_theme")
+                if isinstance(cfg_theme, str) and cfg_theme:
+                    theme_name = cfg_theme
+            except Exception:
+                pass
+        raw = load_kicad_color_file(kicad_dir, theme_name)
+        if not raw:
+            raw = load_kicad_color_file(kicad_dir, "user")
+        if raw and isinstance(raw.get("board"), dict):
+            brd = raw["board"]
+            for k in (
+                "background",
+                "grid",
+                "grid_axes",
+                "cursor",
+                "f_silks",
+                "b_silks",
+                "f_mask",
+                "b_mask",
+                "f_paste",
+                "b_paste",
+                "f_fab",
+                "b_fab",
+                "edge_cuts",
+                "f_crtyd",
+                "eco2_user",
+                "cmts_user",
+                "plated_hole",
+                "eco1_user",
+                "ratsnest",
+                "drc_error",
+            ):
+                col = parse_css_color(brd.get(k))
+                if col:
+                    pal[k] = col
+            copper = brd.get("copper")
+            if isinstance(copper, dict):
+                for ck, pk in (("f", "f_cu"), ("b", "b_cu"), ("in1", "in1"), ("in2", "in2"), ("in3", "in3"), ("in4", "in4")):
+                    col = parse_css_color(copper.get(ck))
+                    if col:
+                        pal[pk] = col
+    return pal, theme_name
+
+
+def load_gtk_chrome_palette(home: Path) -> tuple[dict[str, str], str]:
+    pal = dict(TOKYO_NIGHT_GTK_FALLBACK)
+    gtk_theme = "Tokyo-Night"
+    settings_ini = home / ".config" / "gtk-3.0" / "settings.ini"
+    if settings_ini.is_file():
+        cp = configparser.ConfigParser(interpolation=None)
+        try:
+            cp.read(settings_ini, encoding="utf-8")
+            name = cp.get("Settings", "gtk-theme-name", fallback="").strip()
+            if name:
+                gtk_theme = name
+        except Exception:
+            pass
+
+    css_candidates = [
+        home / ".local" / "share" / "themes" / gtk_theme / "gtk-3.0" / "gtk-dark.css",
+        home / ".themes" / gtk_theme / "gtk-3.0" / "gtk-dark.css",
+        Path("/usr/share/themes") / gtk_theme / "gtk-3.0" / "gtk-dark.css",
+    ]
+    for css_path in css_candidates:
+        if not css_path.is_file():
+            continue
+        defs: dict[str, str] = {}
+        try:
+            text = css_path.read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            break
+        for m in re.finditer(r"@define-color\s+([\w-]+)\s+([^;]+);", text):
+            col = parse_css_color(m.group(2))
+            if col:
+                defs[m.group(1)] = col
+        if "theme_bg_color" in defs:
+            pal["bg"] = defs["theme_bg_color"].lower()
+            pal["hover"] = blend_hex(pal["bg"], "#565f89", 0.22).lower()
+            pal["active"] = blend_hex(pal["bg"], "#7aa2f7", 0.24).lower()
+            pal["border"] = blend_hex(pal["bg"], defs.get("theme_fg_color", "#c0caf5"), 0.13).lower()
+        if "insensitive_base_color" in defs:
+            pal["base_dark"] = defs["insensitive_base_color"].lower()
+        if "theme_fg_color" in defs:
+            pal["fg"] = defs["theme_fg_color"].lower()
+        break
+
+    return pal, gtk_theme
+
+
+def build_qucs_qss(chrome: dict[str, str], sch: dict[str, str]) -> str:
+    editor_bg = sch["background"].lower()
+    editor_fg = sch["label_local"].lower()
+    editor_sel = blend_hex(editor_bg, "#abb2bf", 0.20).lower()
+    return f"""/*
+ * Qucs-S 26.2.0 Tokyo-Night UI Chrome + One Dark Pro Darker Code Editor
+ * Auto-generated by sync-eda-themes from active KiCad & GTK3 theme.
+ * Note: Avoids blanket QWidget background rules so Schematic BGColor/GridColor apply cleanly.
+ */
+
+QMainWindow,
+QDialog,
+QMessageBox,
+QDockWidget,
+QSplitter,
+QStatusBar,
+QTabWidget,
+QStackedWidget,
+QScrollArea {{
+    background-color: {chrome["bg"]};
+    color: {chrome["fg"]};
+    selection-background-color: {chrome["select"]};
+    selection-color: #ffffff;
+}}
+
+QLabel,
+QGroupBox,
+QCheckBox,
+QRadioButton {{
+    background-color: transparent;
+    color: {chrome["fg"]};
+}}
+
+QLabel:disabled,
+QCheckBox:disabled,
+QRadioButton:disabled {{
+    color: {chrome["muted"]};
+}}
+
+/* Menu Bar & Menus */
+QMenuBar {{
+    background-color: {chrome["bg"]};
+    color: {chrome["fg"]};
+    border-bottom: 1px solid {chrome["border"]};
+    spacing: 2px;
+}}
+
+QMenuBar::item {{
+    background-color: transparent;
+    padding: 4px 8px;
+    border-radius: 3px;
+}}
+
+QMenuBar::item:selected,
+QMenuBar::item:pressed {{
+    background-color: {chrome["hover"]};
+    color: #ffffff;
+}}
+
+QMenu {{
+    background-color: {chrome["base_dark"]};
+    color: {chrome["fg"]};
+    border: 1px solid {chrome["border"]};
+    padding: 4px 0px;
+}}
+
+QMenu::item {{
+    padding: 5px 24px 5px 12px;
+}}
+
+QMenu::item:selected {{
+    background-color: {chrome["select"]};
+    color: #ffffff;
+}}
+
+QMenu::item:disabled {{
+    color: {chrome["muted"]};
+}}
+
+QMenu::separator {{
+    height: 1px;
+    background-color: {chrome["border"]};
+    margin: 4px 8px;
+}}
+
+/* Toolbars & Toolbuttons */
+QToolBar {{
+    background-color: {chrome["bg"]};
+    border: 1px solid {chrome["border"]};
+    spacing: 2px;
+    padding: 2px;
+}}
+
+QToolBar::separator {{
+    width: 1px;
+    height: 1px;
+    background-color: {chrome["border"]};
+    margin: 4px;
+}}
+
+QToolButton {{
+    background-color: transparent;
+    color: {chrome["fg"]};
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 3px;
+}}
+
+QToolButton:hover {{
+    background-color: {chrome["hover"]};
+    border-color: {chrome["border"]};
+}}
+
+QToolButton:pressed,
+QToolButton:checked {{
+    background-color: {chrome["active"]};
+    border-color: {chrome["accent"]};
+    color: #ffffff;
+}}
+
+/* Dock Widgets */
+QDockWidget {{
+    titlebar-close-icon: none;
+    titlebar-normal-icon: none;
+}}
+
+QDockWidget::title {{
+    background-color: {chrome["base_dark"]};
+    color: {chrome["fg"]};
+    border: 1px solid {chrome["border"]};
+    padding: 4px 6px;
+    text-align: left;
+}}
+
+/* Tabs */
+QTabWidget::pane {{
+    border: 1px solid {chrome["border"]};
+    background-color: {chrome["bg"]};
+}}
+
+QTabBar::tab {{
+    background-color: {chrome["base_dark"]};
+    color: {chrome["tab_inactive"]};
+    border: 1px solid {chrome["border"]};
+    border-bottom: none;
+    padding: 5px 12px;
+    margin-right: 2px;
+    border-top-left-radius: 4px;
+    border-top-right-radius: 4px;
+}}
+
+QTabBar::tab:hover {{
+    background-color: {chrome["hover"]};
+    color: {chrome["fg"]};
+}}
+
+QTabBar::tab:selected {{
+    background-color: {chrome["bg"]};
+    color: #ffffff;
+    border-top: 2px solid {chrome["accent"]};
+}}
+
+/* Views & Tables */
+QTreeView,
+QListView,
+QTableView,
+QTreeWidget,
+QListWidget,
+QTableWidget {{
+    background-color: {chrome["base_dark"]};
+    alternate-background-color: {chrome["bg"]};
+    color: {chrome["fg"]};
+    border: 1px solid {chrome["border"]};
+    gridline-color: {chrome["border"]};
+    selection-background-color: {chrome["select"]};
+    selection-color: #ffffff;
+}}
+
+QTreeView::item:hover,
+QListView::item:hover,
+QTableView::item:hover {{
+    background-color: {chrome["hover"]};
+}}
+
+QTreeView::item:selected,
+QListView::item:selected,
+QTableView::item:selected {{
+    background-color: {chrome["select"]};
+    color: #ffffff;
+}}
+
+QHeaderView::section {{
+    background-color: {chrome["bg"]};
+    color: {chrome["fg"]};
+    border: none;
+    border-right: 1px solid {chrome["border"]};
+    border-bottom: 1px solid {chrome["border"]};
+    padding: 4px 6px;
+}}
+
+/* Inputs, SpinBoxes & Combos */
+QLineEdit,
+QComboBox,
+QSpinBox,
+QDoubleSpinBox {{
+    background-color: {chrome["base_dark"]};
+    color: {chrome["fg"]};
+    border: 1px solid {chrome["border"]};
+    border-radius: 4px;
+    padding: 3px 6px;
+    selection-background-color: {chrome["select"]};
+    selection-color: #ffffff;
+}}
+
+QLineEdit:focus,
+QComboBox:focus,
+QSpinBox:focus,
+QDoubleSpinBox:focus {{
+    border-color: {chrome["accent"]};
+}}
+
+QComboBox::drop-down {{
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: 18px;
+    border-left: 1px solid {chrome["border"]};
+}}
+
+QComboBox QAbstractItemView {{
+    background-color: {chrome["base_dark"]};
+    color: {chrome["fg"]};
+    border: 1px solid {chrome["border"]};
+    selection-background-color: {chrome["select"]};
+    selection-color: #ffffff;
+}}
+
+/* Buttons */
+QPushButton {{
+    background-color: {chrome["hover"]};
+    color: {chrome["fg"]};
+    border: 1px solid {chrome["border"]};
+    border-radius: 4px;
+    padding: 4px 12px;
+    min-height: 20px;
+}}
+
+QPushButton:hover {{
+    background-color: {chrome["active"]};
+    border-color: {chrome["accent"]};
+    color: #ffffff;
+}}
+
+QPushButton:pressed,
+QPushButton:checked {{
+    background-color: {chrome["select"]};
+    border-color: {chrome["accent"]};
+    color: #ffffff;
+}}
+
+QPushButton:disabled {{
+    background-color: {chrome["base_dark"]};
+    color: {chrome["muted"]};
+    border-color: {chrome["border"]};
+}}
+
+/* Checkboxes & Radios */
+QCheckBox::indicator,
+QRadioButton::indicator {{
+    width: 14px;
+    height: 14px;
+    background-color: {chrome["base_dark"]};
+    border: 1px solid {chrome["border"]};
+}}
+
+QCheckBox::indicator {{
+    border-radius: 3px;
+}}
+
+QRadioButton::indicator {{
+    border-radius: 7px;
+}}
+
+QCheckBox::indicator:hover,
+QRadioButton::indicator:hover {{
+    border-color: {chrome["accent"]};
+}}
+
+QCheckBox::indicator:checked,
+QRadioButton::indicator:checked {{
+    background-color: {chrome["select"]};
+    border-color: {chrome["accent"]};
+}}
+
+/* GroupBox */
+QGroupBox {{
+    border: 1px solid {chrome["border"]};
+    border-radius: 4px;
+    margin-top: 10px;
+    padding-top: 8px;
+}}
+
+QGroupBox::title {{
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 8px;
+    padding: 0 4px;
+    color: {chrome["accent"]};
+}}
+
+/* Splitters */
+QSplitter::handle {{
+    background-color: {chrome["border"]};
+}}
+
+QSplitter::handle:horizontal {{
+    width: 2px;
+}}
+
+QSplitter::handle:vertical {{
+    height: 2px;
+}}
+
+/* ScrollBars */
+QScrollBar:vertical,
+QScrollBar:horizontal {{
+    background-color: {chrome["base_dark"]};
+    border: none;
+    margin: 0px;
+}}
+
+QScrollBar:vertical {{
+    width: 10px;
+}}
+
+QScrollBar:horizontal {{
+    height: 10px;
+}}
+
+QScrollBar::handle:vertical,
+QScrollBar::handle:horizontal {{
+    background-color: {chrome["border"]};
+    border-radius: 4px;
+    min-height: 24px;
+    min-width: 24px;
+}}
+
+QScrollBar::handle:hover {{
+    background-color: {chrome["muted"]};
+}}
+
+QScrollBar::add-line,
+QScrollBar::sub-line,
+QScrollBar::add-page,
+QScrollBar::sub-page {{
+    background: none;
+    border: none;
+    height: 0px;
+    width: 0px;
+}}
+
+/* StatusBar & ToolTip */
+QStatusBar {{
+    background-color: {chrome["base_dark"]};
+    color: {chrome["fg"]};
+    border-top: 1px solid {chrome["border"]};
+}}
+
+QStatusBar::item {{
+    border: none;
+}}
+
+QToolTip {{
+    background-color: {chrome["base_dark"]};
+    color: {chrome["fg"]};
+    border: 1px solid {chrome["accent"]};
+    padding: 3px 6px;
+}}
+
+/* SPICE / Netlist / Source Code Editors */
+QPlainTextEdit,
+QTextEdit {{
+    background-color: {editor_bg};
+    color: {editor_fg};
+    border: 1px solid {chrome["border"]};
+    selection-background-color: {editor_sel};
+    selection-color: #ffffff;
+}}
+"""
+
+
+def update_qucs_conf(
+    conf_path: Path,
+    sch: dict[str, str],
+    qucs_bg: str,
+    qucs_grid: str,
+    dry_run: bool,
+    no_backup: bool,
+) -> None:
+    updates = {
+        "AppStyle": "Fusion",
+        "BGColor": qucs_bg.lower(),
+        "GridColor": qucs_grid.lower(),
+        "GraphAntiAliasing": "true",
+        "TextAntiAliasing": "true",
+        "Comment": sch["hidden"].lower(),
+        "String": sch["wire"].lower(),
+        "Integer": sch["pin_number"].lower(),
+        "Real": sch["pin_number"].lower(),
+        "Character": sch["value"].lower(),
+        "Type": sch["brightened"].lower(),
+        "Attribute": sch["bus"].lower(),
+        "Directive": sch["fields"].lower(),
+        "Task": sch["pin"].lower(),
+    }
+
+    if not conf_path.exists():
+        lines = ["[General]"] + [f"{k}={v}" for k, v in sorted(updates.items())]
+        new_text = "\n".join(lines) + "\n"
+        if dry_run:
+            print(f"[dry-run] create {conf_path}")
+        else:
+            conf_path.parent.mkdir(parents=True, exist_ok=True)
+            conf_path.write_text(new_text, encoding="utf-8")
+            print(f"[OK] created {conf_path}")
+        return
+
+    raw_lines = conf_path.read_text(encoding="utf-8").splitlines()
+    out_lines: list[str] = []
+    in_general = False
+    seen_general = False
+    written_keys: set[str] = set()
+
+    def flush_missing() -> None:
+        for k, v in updates.items():
+            if k not in written_keys:
+                out_lines.append(f"{k}={v}")
+                written_keys.add(k)
+
+    for line in raw_lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            if in_general:
+                flush_missing()
+            in_general = stripped == "[General]"
+            if in_general:
+                seen_general = True
+            out_lines.append(line)
+            continue
+        if in_general and "=" in line and not stripped.startswith(("#", ";")):
+            key = line.split("=", 1)[0].strip()
+            if key in updates:
+                if key not in written_keys:
+                    out_lines.append(f"{key}={updates[key]}")
+                    written_keys.add(key)
+                continue
+        out_lines.append(line)
+
+    if in_general:
+        flush_missing()
+    elif not seen_general:
+        out_lines.insert(0, "[General]")
+        idx = 1
+        for k, v in updates.items():
+            out_lines.insert(idx, f"{k}={v}")
+            idx += 1
+
+    new_text = "\n".join(out_lines) + "\n"
+    if dry_run:
+        print(f"[dry-run] update {conf_path} (BGColor={updates['BGColor']}, GridColor={updates['GridColor']})")
+        return
+
+    if not no_backup:
+        bak = conf_path.with_name(f"{conf_path.name}.bak-sync")
+        shutil.copy2(conf_path, bak)
+    conf_path.write_text(new_text, encoding="utf-8")
+    print(f"[OK] updated {conf_path} (BGColor={updates['BGColor']}, GridColor={updates['GridColor']})")
+
+
+def sync_qucs(
+    home: Path,
+    chrome: dict[str, str],
+    sch: dict[str, str],
+    qucs_bg: str,
+    qucs_grid: str,
+    dry_run: bool,
+    no_backup: bool,
+) -> None:
+    qucs_dir = home / ".config" / "qucs"
+    qss_path = qucs_dir / "kicad-tokyonight.qss"
+    conf_path = qucs_dir / "qucs_s.conf"
+
+    qss_text = build_qucs_qss(chrome, sch)
+    if dry_run:
+        print(f"[dry-run] write {qss_path} ({len(qss_text)} bytes)")
+    else:
+        qucs_dir.mkdir(parents=True, exist_ok=True)
+        qss_path.write_text(qss_text, encoding="utf-8")
+        print(f"[OK] wrote {qss_path}")
+
+    if is_process_running(r"(^|/)(qucs-s)([[:space:]]|$)"):
+        print(f"[WARN] qucs-s is currently running; skipped modifying {conf_path} (restart qucs-s to load updated QSS/plugin)", file=sys.stderr)
+        return
+
+    update_qucs_conf(conf_path, sch, qucs_bg, qucs_grid, dry_run, no_backup)
+
+
+def sync_lceda(
+    home: Path,
+    sch: dict[str, str],
+    pcb: dict[str, str],
+    dry_run: bool,
+    no_backup: bool,
+) -> None:
+    db_path = home / "Documents" / "LCEDA-Pro" / "database" / "web.db"
+    if not db_path.is_file():
+        print(f"[WARN] LCEDA-Pro database not found at {db_path}; skipping.")
+        return
+
+    if is_process_running(r"(^|/)(lceda-pro)([[:space:]]|$)"):
+        print(f"[WARN] lceda-pro is currently running; skipped modifying {db_path}", file=sys.stderr)
+        return
+
+    def wrapped(val: Any) -> dict[str, Any]:
+        return {"type": "updated", "data": val}
+
+    modular_grid = blend_hex(sch["grid"], sch["grid_axes"], 0.5)
+    sch_colors = {
+        "background": sch["background"],
+        "canvas": sch["background"],
+        "grid": sch["grid"],
+        "modularGrid": modular_grid,
+        "coordinateAxis": sch["grid_axes"],
+        "select": sch["cursor"],
+        "highlight": sch["brightened"],
+        "updateTips": sch["fields"],
+        "wire": sch["wire"],
+        "bus": sch["bus"],
+        "junction": sch["junction"],
+        "noConnectPoint": sch["no_connect"],
+        "noConnectFlag": sch["no_connect"],
+        "netName": sch["label_local"],
+        "netProperty": sch["netclass_flag"],
+        "symbol": sch["component_outline"],
+        "diffPairsFlag": sch["bus"],
+        "maskRegion": sch["component_outline"],
+        "notAddIntoBomOrNotConvertToPcb": sch["hidden"],
+        "notAddIntoBom": sch["erc_exclusion"],
+        "notConvertToPcb": sch["erc_exclusion"],
+        "symbolName": sch["reference"],
+        "symbolProperty": sch["value"],
+        "reuseBlockSymbol": sch["sheet"],
+        "blockSymbolName": sch["sheet_name"],
+        "blockSymbolProperty": sch["sheet_label"],
+        "pin": sch["pin"],
+        "pinName": sch["pin_name"],
+        "pinProperty": sch["pin_number"],
+        "unusualHint": sch["erc_warning"],
+        "line": sch["worksheet"],
+        "rect": sch["note"],
+        "arc": sch["note"],
+        "bezier": sch["note"],
+        "circle": sch["note"],
+        "ellipse": sch["note"],
+        "text": sch["aux_items"],
+        "table": sch["worksheet"],
+        "annotation": sch["note"],
+    }
+    sch_fills = {
+        "symbol": sch["component_body"],
+        "reuseBlockSymbol": "none",
+        "maskRegion": sch["component_body"],
+        "notAddIntoBomOrNotConvertToPcb": sch["hidden"],
+        "notAddIntoBom": sch["erc_exclusion"],
+        "notConvertToPcb": sch["erc_exclusion"],
+    }
+    pcb_layer_colors = {
+        "1": pcb["f_cu"],
+        "2": pcb["b_cu"],
+        "15": pcb["in1"],
+        "16": pcb["in2"],
+        "17": pcb["in3"],
+        "18": pcb["in4"],
+        "3": pcb["f_silks"],
+        "4": pcb["b_silks"],
+        "5": pcb["f_mask"],
+        "6": pcb["b_mask"],
+        "7": pcb["f_paste"],
+        "8": pcb["b_paste"],
+        "9": pcb["f_fab"],
+        "10": pcb["b_fab"],
+        "11": pcb["edge_cuts"],
+        "12": pcb["eco2_user"],
+        "13": pcb["cmts_user"],
+        "14": pcb["f_crtyd"],
+        "47": pcb["plated_hole"],
+        "56": pcb["eco1_user"],
+        "57": pcb["ratsnest"],
+    }
+
+    if dry_run:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            rows = con.execute("SELECT username, preference FROM users WHERE username != 'LCSC'").fetchall()
+            targets = [u for u, p in rows if isinstance(p, str) and p.lstrip().startswith("{")]
+            print(f"[dry-run] would update {db_path} users={targets} (sch bg={sch['background']}, pcb bg={pcb['background']})")
+        finally:
+            con.close()
+        return
+
+    if not no_backup:
+        bak = db_path.with_name(f"{db_path.name}.bak-sync")
+        shutil.copy2(db_path, bak)
+
+    con = sqlite3.connect(db_path)
+    try:
+        con.isolation_level = None
+        cur = con.cursor()
+        cur.execute("BEGIN IMMEDIATE")
+        cur.execute("SELECT uuid, username, preference FROM users WHERE username != 'LCSC'")
+        rows = cur.fetchall()
+        updated = []
+        for uuid, username, raw_pref in rows:
+            if not isinstance(raw_pref, str) or not raw_pref.lstrip().startswith("{"):
+                continue
+            pref = json.loads(raw_pref)
+            cs = pref.setdefault("commSystemSetting", {})
+
+            cs.setdefault("SYSTEM", {})["themePreference"] = {"value": wrapped("dark")}
+
+            obj_theme = cs.setdefault("OBJECT", {}).setdefault("theme", {})
+            obj_theme["activeTheme"] = wrapped("customize")
+            custom = obj_theme.setdefault("customize", {})
+            custom["color"] = {k: wrapped(v) for k, v in sch_colors.items()}
+            custom["fillColor"] = {k: wrapped(v) for k, v in sch_fills.items()}
+            custom.setdefault("fontStyle", {}).setdefault("table", {})["fontColor"] = wrapped(sch["label_local"])
+
+            pcb_theme = cs.get("PCB_THEME")
+            if isinstance(pcb_theme, dict) and isinstance(pcb_theme.get("canvasColorTheme"), list):
+                themes_list = pcb_theme["canvasColorTheme"]
+                kicad_base = next((t for t in themes_list if t.get("name") == "KiCad"), None)
+                if kicad_base and isinstance(kicad_base.get("list"), list):
+                    k10_list = copy.deepcopy(kicad_base["list"])
+                    for layer in k10_list:
+                        lid = str(layer.get("layerId", ""))
+                        if lid in pcb_layer_colors:
+                            col = pcb_layer_colors[lid]
+                            layer["activeColor"] = col
+                            layer["deactiveColor"] = col
+                            if lid in ("5", "6"):
+                                layer["activeColorAlpha"] = 0.4
+                                layer["deactiveColorAlpha"] = 0.25
+                    k10_entry = {"name": "KiCad 10", "list": k10_list}
+                    idx = next((i for i, t in enumerate(themes_list) if t.get("name") == "KiCad 10"), None)
+                    if idx is not None:
+                        themes_list[idx] = k10_entry
+                    else:
+                        themes_list.append(k10_entry)
+                    pcb_theme["canvasColorThemeSelected"] = wrapped("KiCad 10")
+
+            pdc = pref.get("pcbDisplayColor")
+            if isinstance(pdc, dict) and isinstance(pdc.get("list"), list):
+                k10_pdc = {
+                    "name": "KiCad 10",
+                    "data": {
+                        "displayColor": {
+                            "0-ALL": {"display": True},
+                            "0-DRC": {"color": pcb["drc_error"]},
+                            "0-PROHIBITEDREGION": {"color": pcb["f_crtyd"]},
+                            "0-BOARDSHAPE": {"color": pcb["edge_cuts"]},
+                            "0-PARTITION": {"color": pcb["grid_axes"]},
+                        },
+                        "canvasColor": {
+                            "CURSOR": pcb["cursor"],
+                            "BACKGROUND": pcb["background"],
+                            "GRID": pcb["grid"],
+                            "BOLDGRID": pcb["grid_axes"],
+                            "COORDINATEAXIS": pcb["grid_axes"],
+                            "SELECTBOX": sch["cursor"],
+                            "SELECT": None,
+                            "HIGHLIGHT": None,
+                        },
+                    },
+                }
+                p_idx = next((i for i, item in enumerate(pdc["list"]) if item.get("name") == "KiCad 10"), None)
+                if p_idx is not None:
+                    pdc["list"][p_idx] = k10_pdc
+                else:
+                    pdc["list"].append(k10_pdc)
+                pdc["defaultName"] = "KiCad 10"
+
+            cur.execute(
+                "UPDATE users SET preference = ? WHERE uuid = ?",
+                (json.dumps(pref, ensure_ascii=False, separators=(",", ":")), uuid),
+            )
+            updated.append(username)
+
+        con.commit()
+        print(f"[OK] updated {db_path} for user(s): {', '.join(updated) if updated else '(none)'}")
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+
+
+def validate_hex(value: str) -> str:
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+        raise argparse.ArgumentTypeError(f"Expected #RRGGBB hex color, got: {value!r}")
+    return value
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Sync LCEDA-Pro and Qucs-S themes from active KiCad + GTK3 theme.")
+    parser.add_argument("--lceda", action="store_true", help="Sync LCEDA-Pro only")
+    parser.add_argument("--qucs", action="store_true", help="Sync Qucs-S only")
+    parser.add_argument("--all", action="store_true", help="Sync both LCEDA-Pro and Qucs-S (default)")
+    parser.add_argument("--qucs-bg", type=validate_hex, default="#c8d0dc", help="Qucs-S schematic BGColor (default: #c8d0dc)")
+    parser.add_argument("--qucs-grid", type=validate_hex, default="#a4aebf", help="Qucs-S schematic GridColor (default: #a4aebf)")
+    parser.add_argument("--dry-run", action="store_true", help="Preview changes without writing files")
+    parser.add_argument("--no-backup", action="store_true", help="Skip creating .bak-sync backups")
+    args = parser.parse_args()
+
+    do_lceda = args.lceda or args.all or (not args.lceda and not args.qucs)
+    do_qucs = args.qucs or args.all or (not args.lceda and not args.qucs)
+
+    home = Path.home()
+    kicad_dir = find_kicad_dir(home)
+    sch_pal, ee_theme = load_kicad_schematic_palette(kicad_dir)
+    pcb_pal, pcb_theme = load_kicad_pcb_palette(kicad_dir)
+    chrome_pal, gtk_theme = load_gtk_chrome_palette(home)
+
+    print(
+        f"[INFO] KiCad baseline: dir={kicad_dir or '(fallback)'}, "
+        f"eeschema={ee_theme}, pcbnew={pcb_theme}, gtk={gtk_theme}"
+    )
+
+    if do_qucs:
+        sync_qucs(home, chrome_pal, sch_pal, args.qucs_bg, args.qucs_grid, args.dry_run, args.no_backup)
+    if do_lceda:
+        sync_lceda(home, sch_pal, pcb_pal, args.dry_run, args.no_backup)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

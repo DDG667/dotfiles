@@ -12,7 +12,7 @@ cd ~/.dotfiles
 
 The interactive installer (`install.sh`) lets you choose everything at runtime:
 
-- **Dotfile Modules (`1–8`)**: Toggle individual stacks (`niri`, `waybar`, `alacritty`, `zsh`, `fastfetch`, `rofi-dunst`, `desktop-env`, `lock-idle`).
+- **Dotfile Modules (`1–9`)**: Toggle individual stacks (`niri`, `waybar`, `alacritty`, `zsh`, `fastfetch`, `rofi-dunst`, `desktop-env`, `lock-idle`, `eda-themes`).
 - **Optional Components & Actions**:
   - Compile & install C++ zero-fork Waybar telemetry (`cpuinfo-stream`, `gpuinfo-stream`, `gpuinfo-ctl`)
   - Install the Clipboard Image Toolkit (`cliphist-menu`, `rofi-clipimg`, `cliphist-image-gc`, `cliphist` + GC systemd units)
@@ -47,6 +47,7 @@ The interactive installer (`install.sh`) lets you choose everything at runtime:
 | Launcher & Locker | Rofi + `swaylock-effects` + `swayidle` (5m lock / 10m DPMS / 90m poweroff) | `config/rofi/`, `local/bin/swaylock.sh`, `config/systemd/user/` |
 | Clipboard Toolkit *(optional)* | Two-column Rofi live image/text preview (`Alt+P` `swayimg`, `Alt+E` `satty`), lazy thumbnails & retention/cache GC | `local/bin/cliphist-menu`, `local/bin/rofi-clipimg`, `local/bin/cliphist-image-gc`, `config/systemd/user/cliphist*` |
 | Notifications & Theme | Dunst, GTK3, Fontconfig (CJK SC), Wayland Electron flags | `config/dunst/`, `config/gtk-3.0/`, `config/fontconfig/`, `config/*-flags.conf` |
+| EDA Themes *(optional)* | KiCad `onedark-pro-darker`, `sync-eda-themes` (LCEDA-Pro & Qucs-S sync), Qt6 `QucsTokyoNight` style plugin | `config/kicad/`, `config/qucs/`, `local/bin/sync-eda-themes`, `local/bin/qucs-s`, `local/src/qucs-tokyonight-style.*`, `local/share/applications/qucs-s.desktop` |
 
 ## Manual Notes
 

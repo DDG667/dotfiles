@@ -148,6 +148,7 @@ MODULE_IDS=(
     "rofi-dunst"
     "desktop-env"
     "lock-idle"
+    "eda-themes"
 )
 
 declare -A MOD_LABEL=(
@@ -159,6 +160,7 @@ declare -A MOD_LABEL=(
     [rofi-dunst]="Rofi theme & Dunst notifications"
     [desktop-env]="GTK3, CJK SC fontconfig, Code/Electron Wayland flags"
     [lock-idle]="swaylock-effects wrapper & swayidle user service"
+    [eda-themes]="KiCad One Dark theme + LCEDA-Pro & Qucs-S sync/style"
 )
 
 declare -A MOD_ENABLED
@@ -262,7 +264,7 @@ select_modules_interactive() {
                 n|none)
                     for id in "${MODULE_IDS[@]}"; do MOD_ENABLED[$id]=0; done
                     ;;
-                [1-8])
+                [1-9])
                     if [[ "$token" -ge 1 && "$token" -le "${#MODULE_IDS[@]}" ]]; then
                         local target_id="${MODULE_IDS[$((token - 1))]}"
                         if [[ "${MOD_ENABLED[$target_id]}" == "1" ]]; then
@@ -499,6 +501,38 @@ compile_telemetry() {
     ok "Compiled C++ Waybar telemetry binaries into $bin_dir"
 }
 
+compile_qucs_style() {
+    local src_dir="$TARGET_HOME/.local/src"
+    local plugin_dir="$TARGET_HOME/.local/lib/qt6/plugins/styles"
+    local out_so="$plugin_dir/libqucstokyonight.so"
+    local moc_bin="/usr/lib/qt6/moc"
+    [[ -x "$moc_bin" ]] || moc_bin="$(command -v moc 2>/dev/null || true)"
+
+    if ! command -v g++ >/dev/null 2>&1 || ! command -v pkg-config >/dev/null 2>&1 || [[ -z "$moc_bin" ]] || ! pkg-config --exists Qt6Widgets 2>/dev/null; then
+        warn "Qt6 development toolchain (g++, moc, pkg-config Qt6Widgets) not found — skipped building QucsTokyoNight style plugin."
+        return 0
+    fi
+
+    if [[ "$DRY_RUN" == true ]]; then
+        info "[dry-run] compile $src_dir/qucs-tokyonight-style.cpp -> $out_so"
+        return 0
+    fi
+
+    local tmp_dir
+    tmp_dir="$(mktemp -d)"
+    "$moc_bin" -I"$src_dir" "$src_dir/qucs-tokyonight-style.cpp" -o "$tmp_dir/qucs-tokyonight-style.moc"
+    mkdir -p "$plugin_dir"
+    # shellcheck disable=SC2046
+    g++ -O2 -std=c++17 -shared -fPIC \
+        -I"$tmp_dir" -I"$src_dir" \
+        $(pkg-config --cflags Qt6Widgets) \
+        "$src_dir/qucs-tokyonight-style.cpp" \
+        $(pkg-config --libs Qt6Widgets) \
+        -o "$out_so"
+    rm -rf -- "$tmp_dir"
+    ok "Compiled Qt6 QucsTokyoNight style plugin into $plugin_dir"
+}
+
 ensure_zshenv_zdotdir() {
     local zshenv="$TARGET_HOME/.zshenv"
     if [[ -f "$zshenv" ]] && grep -q 'ZDOTDIR' "$zshenv" 2>/dev/null; then
@@ -707,6 +741,18 @@ if [[ "${MOD_ENABLED[lock-idle]}" == "1" ]]; then
     deploy_file "local/bin/swaylock.sh" ".local/bin/swaylock.sh" "0755" "false"
     deploy_file "config/systemd/user/swayidle.service" ".config/systemd/user/swayidle.service" "0644" "false"
     ok "Deployed swaylock wrapper & swayidle user service"
+fi
+
+if [[ "${MOD_ENABLED[eda-themes]}" == "1" ]]; then
+    deploy_file "config/kicad/10.0/colors/onedark-pro-darker.json" ".config/kicad/10.0/colors/onedark-pro-darker.json" "0644" "false"
+    deploy_file "config/qucs/kicad-tokyonight.qss" ".config/qucs/kicad-tokyonight.qss" "0644" "false"
+    deploy_file "local/bin/sync-eda-themes" ".local/bin/sync-eda-themes" "0755" "false"
+    deploy_file "local/bin/qucs-s" ".local/bin/qucs-s" "0755" "false"
+    deploy_file "local/src/qucs-tokyonight-style.cpp" ".local/src/qucs-tokyonight-style.cpp" "0644" "false"
+    deploy_file "local/src/qucs-tokyonight-style.json" ".local/src/qucs-tokyonight-style.json" "0644" "false"
+    deploy_file "local/share/applications/qucs-s.desktop" ".local/share/applications/qucs-s.desktop" "0644" "true"
+    compile_qucs_style
+    ok "Deployed KiCad/LCEDA/Qucs-S theme sync & QucsTokyoNight style"
 fi
 
 # 3. Optional C++ Waybar Telemetry

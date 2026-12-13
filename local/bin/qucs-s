@@ -1,0 +1,14 @@
+#!/bin/sh
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help|-v|--version)
+            exec /usr/bin/qucs-s "$@"
+            ;;
+    esac
+done
+PLUGIN_DIR="$HOME/.local/lib/qt6/plugins"
+if [ -f "$PLUGIN_DIR/styles/libqucstokyonight.so" ]; then
+    export QT_PLUGIN_PATH="$PLUGIN_DIR${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
+    exec /usr/bin/qucs-s -style QucsTokyoNight -stylesheet "$HOME/.config/qucs/kicad-tokyonight.qss" "$@"
+fi
+exec /usr/bin/qucs-s -style Fusion -stylesheet "$HOME/.config/qucs/kicad-tokyonight.qss" "$@"
