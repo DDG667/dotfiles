@@ -273,6 +273,12 @@ window-rule {
     opacity 1.0
 }
 
+// Blender: 恢复不透明, 避免非全屏模式下视图与文字透底发灰
+window-rule {
+    match app-id=r#"(?i)^(blender|org\.blender\.Blender)$"#
+    opacity 1.0
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 标题栏:与 Hyprland 表现一致——不让客户端画自己的 CSD 标题栏
 // (Alacritty 在 niri 下默认会显示带按钮的标题栏,Hyprland 下没有)
