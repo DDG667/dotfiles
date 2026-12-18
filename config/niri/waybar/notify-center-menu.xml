@@ -3,7 +3,7 @@
   <object class="GtkMenu" id="menu">
     <child>
       <object class="GtkMenuItem" id="show">
-        <property name="label">󰋚  Show History</property>
+        <property name="label">󰋚  Notification Center</property>
       </object>
     </child>
     <child>
@@ -16,12 +16,12 @@
     </child>
     <child>
       <object class="GtkMenuItem" id="clear">
-        <property name="label">󰎟  Clear History</property>
+        <property name="label">󰎟  Clear All</property>
       </object>
     </child>
     <child>
-      <object class="GtkMenuItem" id="close">
-        <property name="label">󰱞  Close All</property>
+      <object class="GtkMenuItem" id="reload">
+        <property name="label">  Reload Style</property>
       </object>
     </child>
   </object>

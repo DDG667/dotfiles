@@ -145,7 +145,7 @@ MODULE_IDS=(
     "alacritty"
     "zsh"
     "fastfetch"
-    "rofi-dunst"
+    "rofi-notify"
     "desktop-env"
     "lock-idle"
     "eda-themes"
@@ -157,7 +157,7 @@ declare -A MOD_LABEL=(
     [alacritty]="Alacritty config & tokyo-night-storm theme"
     [zsh]="Zsh (.zshrc/.zshenv/user.zsh) & Starship prompt"
     [fastfetch]="Fastfetch Tokyo Night x Arch config & logo"
-    [rofi-dunst]="Rofi theme & Dunst notifications"
+    [rofi-notify]="Rofi theme & GTK4 notification center"
     [desktop-env]="GTK3, CJK SC fontconfig, Code/Electron Wayland flags"
     [lock-idle]="swaylock-effects wrapper & swayidle user service"
     [eda-themes]="KiCad One Dark theme + LCEDA-Pro & Qucs-S sync/style"
@@ -302,7 +302,7 @@ compute_missing_packages() {
     [[ "${MOD_ENABLED[alacritty]}" == "1" ]] && official+=(alacritty ttf-hack-nerd)
     [[ "${MOD_ENABLED[zsh]}" == "1" ]] && official+=(zsh starship zoxide bat atuin)
     [[ "${MOD_ENABLED[fastfetch]}" == "1" ]] && official+=(fastfetch)
-    [[ "${MOD_ENABLED[rofi-dunst]}" == "1" ]] && official+=(rofi-wayland dunst)
+    [[ "${MOD_ENABLED[rofi-notify]}" == "1" ]] && official+=(rofi-wayland gtk4 gtk4-layer-shell python-gobject)
     [[ "${MOD_ENABLED[desktop-env]}" == "1" ]] && official+=(noto-fonts-cjk fontconfig)
     [[ "${MOD_ENABLED[lock-idle]}" == "1" ]] && { official+=(swayidle libnotify); aur+=(swaylock-effects); }
     [[ "$OPT_TELEMETRY" == "1" ]] && official+=(gcc)
@@ -715,10 +715,12 @@ if [[ "${MOD_ENABLED[fastfetch]}" == "1" ]]; then
     ok "Deployed Fastfetch config & Tokyo Night logo"
 fi
 
-if [[ "${MOD_ENABLED[rofi-dunst]}" == "1" ]]; then
+if [[ "${MOD_ENABLED[rofi-notify]}" == "1" ]]; then
     deploy_file "config/rofi/theme.rasi" ".config/rofi/theme.rasi" "0644" "false"
-    deploy_file "config/dunst/dunst.conf" ".config/dunst/dunst.conf" "0644" "false"
-    ok "Deployed Rofi & Dunst config"
+    deploy_file "local/bin/notify-center" ".local/bin/notify-center" "0755" "false"
+    deploy_file "config/notify-center/style.css" ".config/notify-center/style.css" "0644" "false"
+    deploy_file "local/share/dbus-1/services/org.freedesktop.Notifications.service" ".local/share/dbus-1/services/org.freedesktop.Notifications.service" "0644" "true"
+    ok "Deployed Rofi & GTK4 notification center"
 fi
 
 if [[ "${MOD_ENABLED[desktop-env]}" == "1" ]]; then

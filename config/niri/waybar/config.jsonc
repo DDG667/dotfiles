@@ -247,19 +247,28 @@
     "interval": 86400,
     "tooltip": true
   },
-  "custom/dunst": {
-    "exec": "dunstctl is-paused | grep -q true && echo '{\"text\":\"󰂛\",\"tooltip\":\"DND Enabled\\nLeft click: toggle | Right click: menu\",\"class\":\"dnd\"}' || echo '{\"text\":\"󰂚\",\"tooltip\":\"Notifications Active\\nLeft click: DND | Right click: menu\",\"class\":\"normal\"}'",
+  "custom/notify": {
+    "tooltip": true,
+    "format": "{icon}{text}",
+    "format-icons": {
+      "notification": "󰂚",
+      "none": "󰂚",
+      "dnd-notification": "󰂛",
+      "dnd-none": "󰂛"
+    },
     "return-type": "json",
-    "interval": "once",
-    "signal": 11,
-    "on-click": "dunstctl set-paused toggle && pkill -x -RTMIN+11 waybar",
+    "exec": "$HOME/.local/bin/notify-center waybar",
+    "restart-interval": 2,
+    "on-click": "$HOME/.local/bin/notify-center toggle",
+    "on-click-middle": "$HOME/.local/bin/notify-center toggle-dnd",
+    "escape": true,
     "menu": "on-click-right",
-    "menu-file": "$HOME/.config/niri/waybar/dunst-menu.xml",
+    "menu-file": "$HOME/.config/niri/waybar/notify-center-menu.xml",
     "menu-actions": {
-      "show": "dunstctl history-pop",
-      "toggle-dnd": "dunstctl set-paused toggle && pkill -x -RTMIN+11 waybar",
-      "clear": "dunstctl history-clear",
-      "close": "dunstctl close-all"
+      "show": "$HOME/.local/bin/notify-center toggle",
+      "toggle-dnd": "$HOME/.local/bin/notify-center toggle-dnd",
+      "clear": "$HOME/.local/bin/notify-center clear",
+      "reload": "$HOME/.local/bin/notify-center reload"
     }
   },
   "custom/hyde-menu": {
@@ -428,7 +437,7 @@
     "modules": [
       "custom/wbar",
       "custom/cliphist",
-      "custom/dunst",
+      "custom/notify",
       "custom/hyde-menu",
       "custom/power"
     ]

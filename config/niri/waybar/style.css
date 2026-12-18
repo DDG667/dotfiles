@@ -23,8 +23,13 @@
 }
 
 #battery.warning,
-#custom-dunst.dnd {
+#custom-notify.dnd-none,
+#custom-notify.dnd-notification {
     color: #e0af68;
+}
+
+#custom-notify.notification {
+    color: #7dcfff;
 }
 
 #battery.critical {

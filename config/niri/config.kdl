@@ -320,7 +320,7 @@ hotkey-overlay {
 spawn-at-startup "alacritty"
 spawn-at-startup "fcitx5" "-d"
 spawn-at-startup "waybar" "-c" "$HOME/.config/niri/waybar/config.jsonc" "-s" "$HOME/.config/niri/waybar/style.css"
-spawn-at-startup "dunst"
+spawn-at-startup "$HOME/.local/bin/notify-center"
 spawn-at-startup "hyde-shell" "wallpaper" "--start" "--global"
 // spawn-at-startup "udiskie" "--no-automount" "--smart-tray" // 已禁用以节省内存，可用 Dolphin / udisksctl 管理移动设备
 spawn-at-startup "wl-clip-persist" "--clipboard" "regular"

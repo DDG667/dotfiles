@@ -1,0 +1,1283 @@
+#!/usr/bin/env python3
+"""Lightweight GTK4 Layer-Shell notification daemon & right-side center."""
+
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from gi.repository import Gio, GLib
+
+NOTIFY_BUS_NAME = "org.freedesktop.Notifications"
+NOTIFY_OBJ_PATH = "/org/freedesktop/Notifications"
+CTL_BUS_NAME = "io.github.ddg667.NotifyCenter"
+CTL_OBJ_PATH = "/io/github/ddg667/NotifyCenter"
+CTL_IFACE = "io.github.ddg667.NotifyCenter"
+
+STATE_DIR = Path.home() / ".local" / "state" / "notify-center"
+STATE_FILE = STATE_DIR / "state.json"
+ICON_CACHE_DIR = STATE_DIR / "icons"
+STYLE_FILE = Path.home() / ".config" / "notify-center" / "style.css"
+
+MAX_HISTORY = 200
+MAX_VISIBLE_POPUPS = 5
+POPUP_WIDTH = 400
+PANEL_WIDTH = 410
+DEFAULT_TIMEOUT_NORMAL_MS = 6000
+DEFAULT_TIMEOUT_LOW_MS = 4000
+
+INTROSPECTION_XML = f"""
+<node>
+  <interface name="{NOTIFY_BUS_NAME}">
+    <method name="GetCapabilities">
+      <arg direction="out" name="capabilities" type="as"/>
+    </method>
+    <method name="Notify">
+      <arg direction="in" name="app_name" type="s"/>
+      <arg direction="in" name="replaces_id" type="u"/>
+      <arg direction="in" name="app_icon" type="s"/>
+      <arg direction="in" name="summary" type="s"/>
+      <arg direction="in" name="body" type="s"/>
+      <arg direction="in" name="actions" type="as"/>
+      <arg direction="in" name="hints" type="a{{sv}}"/>
+      <arg direction="in" name="expire_timeout" type="i"/>
+      <arg direction="out" name="id" type="u"/>
+    </method>
+    <method name="CloseNotification">
+      <arg direction="in" name="id" type="u"/>
+    </method>
+    <method name="GetServerInformation">
+      <arg direction="out" name="name" type="s"/>
+      <arg direction="out" name="vendor" type="s"/>
+      <arg direction="out" name="version" type="s"/>
+      <arg direction="out" name="spec_version" type="s"/>
+    </method>
+    <signal name="NotificationClosed">
+      <arg name="id" type="u"/>
+      <arg name="reason" type="u"/>
+    </signal>
+    <signal name="ActionInvoked">
+      <arg name="id" type="u"/>
+      <arg name="action_key" type="s"/>
+    </signal>
+  </interface>
+  <interface name="{CTL_IFACE}">
+    <method name="TogglePanel"/>
+    <method name="OpenPanel"/>
+    <method name="ClosePanel"/>
+    <method name="ToggleDnd">
+      <arg direction="out" name="dnd" type="b"/>
+    </method>
+    <method name="GetDnd">
+      <arg direction="out" name="dnd" type="b"/>
+    </method>
+    <method name="ClearAll"/>
+    <method name="HidePopups"/>
+    <method name="ReloadCss">
+      <arg direction="out" name="ok" type="b"/>
+    </method>
+    <method name="GetCount">
+      <arg direction="out" name="count" type="u"/>
+    </method>
+    <method name="GetWaybarState">
+      <arg direction="out" name="json" type="s"/>
+    </method>
+    <signal name="WaybarStateChanged">
+      <arg name="json" type="s"/>
+    </signal>
+  </interface>
+</node>
+"""
+
+_BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+
+
+def format_relative_time(ts: float) -> str:
+    delta = max(0, int(time.time() - ts))
+    if delta < 45:
+        return "刚刚"
+    if delta < 3600:
+        return f"{delta // 60}分钟前"
+    if delta < 86400:
+        return f"{delta // 3600}小时前"
+    return time.strftime("%m-%d %H:%M", time.localtime(ts))
+
+
+def parse_actions(raw_actions: list[str]) -> tuple[bool, list[tuple[str, str]]]:
+    has_default = False
+    buttons: list[tuple[str, str]] = []
+    for i in range(0, len(raw_actions) - 1, 2):
+        key = raw_actions[i]
+        label = raw_actions[i + 1]
+        if key == "default":
+            has_default = True
+            if label and label.lower() != "default":
+                buttons.append((key, label))
+        elif label:
+            buttons.append((key, label))
+    return has_default, buttons
+
+
+def run_cli(cmd: str) -> int:
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    if cmd == "waybar":
+        return run_waybar_stream(bus)
+
+    method_map = {
+        "toggle": ("TogglePanel", False),
+        "open": ("OpenPanel", False),
+        "close": ("ClosePanel", False),
+        "toggle-dnd": ("ToggleDnd", True),
+        "get-dnd": ("GetDnd", True),
+        "clear": ("ClearAll", False),
+        "hide-popups": ("HidePopups", False),
+        "reload": ("ReloadCss", True),
+        "count": ("GetCount", True),
+    }
+    if cmd not in method_map:
+        sys.stderr.write(
+            f"Unknown command: {cmd}\n"
+            f"Usage: notify-center [{'|'.join([*method_map.keys(), 'waybar'])}]\n"
+        )
+        return 2
+
+    method_name, prints_out = method_map[cmd]
+    try:
+        res = bus.call_sync(
+            CTL_BUS_NAME,
+            CTL_OBJ_PATH,
+            CTL_IFACE,
+            method_name,
+            None,
+            None,
+            Gio.DBusCallFlags.NONE,
+            2000,
+            None,
+        )
+        if prints_out:
+            val = res.unpack()[0]
+            if isinstance(val, bool):
+                print("true" if val else "false")
+            else:
+                print(val)
+        return 0
+    except GLib.Error as exc:
+        if cmd in ("toggle", "open", "close", "toggle-dnd", "clear", "hide-popups"):
+            return 0
+        sys.stderr.write(f"notify-center client error: {exc}\n")
+        return 1
+
+
+def run_waybar_stream(bus: Gio.DBusConnection) -> int:
+    loop = GLib.MainLoop()
+
+    def emit_json(payload: str) -> None:
+        sys.stdout.write(payload + "\n")
+        sys.stdout.flush()
+
+    def fetch_and_emit() -> None:
+        try:
+            res = bus.call_sync(
+                CTL_BUS_NAME,
+                CTL_OBJ_PATH,
+                CTL_IFACE,
+                "GetWaybarState",
+                None,
+                GLib.VariantType.new("(s)"),
+                Gio.DBusCallFlags.NONE,
+                1500,
+                None,
+            )
+            emit_json(res.unpack()[0])
+        except GLib.Error:
+            emit_json(
+                json.dumps(
+                    {
+                        "text": "",
+                        "alt": "none",
+                        "tooltip": "Notifications inactive",
+                        "class": "none",
+                    },
+                    ensure_ascii=False,
+                )
+            )
+
+    def on_signal(_conn, _sender, _path, _iface, _signal, params) -> None:
+        emit_json(params.unpack()[0])
+
+    bus.signal_subscribe(
+        None,
+        CTL_IFACE,
+        "WaybarStateChanged",
+        CTL_OBJ_PATH,
+        None,
+        Gio.DBusSignalFlags.NONE,
+        on_signal,
+    )
+
+    def on_appeared(_conn, _name, _owner) -> None:
+        fetch_and_emit()
+
+    def on_vanished(_conn, _name) -> None:
+        emit_json(
+            json.dumps(
+                {
+                    "text": "",
+                    "alt": "none",
+                    "tooltip": "Notifications inactive",
+                    "class": "none",
+                },
+                ensure_ascii=False,
+            )
+        )
+
+    Gio.bus_watch_name_on_connection(
+        bus,
+        CTL_BUS_NAME,
+        Gio.BusNameWatcherFlags.NONE,
+        on_appeared,
+        on_vanished,
+    )
+    fetch_and_emit()
+    try:
+        loop.run()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+def start_daemon() -> int:
+    # Load gtk4-layer-shell before libwayland-client via Gtk.init()
+    ctypes.CDLL("libgtk4-layer-shell.so", ctypes.RTLD_GLOBAL)
+    import gi
+
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Gdk", "4.0")
+    gi.require_version("GdkPixbuf", "2.0")
+    gi.require_version("Pango", "1.0")
+    gi.require_version("Gtk4LayerShell", "1.0")
+    from gi.repository import Gdk, GdkPixbuf, Gtk, Gtk4LayerShell, Pango
+
+    Gtk.init()
+
+    class NotifyCenterApp:
+        def __init__(self) -> None:
+            self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            self.node_info = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION_XML)
+            self.css_provider = Gtk.CssProvider()
+            self.load_css()
+
+            self.notifications: list[dict[str, Any]] = []
+            self.expanded_groups: set[str] = set()
+            self.active_popups: list[int] = []
+            self.popup_timers: dict[int, int] = {}
+            self.next_id = 1
+            self.dnd = False
+            self._updating_dnd = False
+            self.panel_open = False
+            self.active_popover: Gtk.Popover | None = None
+            self.card_widgets: dict[int, Gtk.Widget] = {}
+
+            self._load_state()
+            self._build_popup_window()
+            self._build_control_center()
+            self._register_dbus()
+            self._render_popups()
+            self._render_center()
+
+        def load_css(self) -> bool:
+            display = Gdk.Display.get_default()
+            if not display or not STYLE_FILE.is_file():
+                return False
+            try:
+                self.css_provider.load_from_path(str(STYLE_FILE))
+                Gtk.StyleContext.add_provider_for_display(
+                    display,
+                    self.css_provider,
+                    Gtk.STYLE_PROVIDER_PRIORITY_USER,
+                )
+                return True
+            except GLib.Error as exc:
+                sys.stderr.write(f"CSS load error: {exc}\n")
+                return False
+
+        def _load_state(self) -> None:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            ICON_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            if not STATE_FILE.is_file():
+                return
+            try:
+                data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+                self.dnd = bool(data.get("dnd", False))
+                self.next_id = max(1, int(data.get("next_id", 1)))
+                raw_list = data.get("notifications", [])
+                if isinstance(raw_list, list):
+                    self.notifications = [
+                        item for item in raw_list if isinstance(item, dict) and "id" in item
+                    ][:MAX_HISTORY]
+                    max_seen = max((int(n["id"]) for n in self.notifications), default=0)
+                    if self.next_id <= max_seen:
+                        self.next_id = max_seen + 1
+            except Exception as exc:
+                sys.stderr.write(f"Failed loading state: {exc}\n")
+
+        def _save_state(self) -> None:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "dnd": self.dnd,
+                "next_id": self.next_id,
+                "notifications": self.notifications[:MAX_HISTORY],
+            }
+            tmp = STATE_FILE.with_suffix(".tmp")
+            tmp.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            tmp.replace(STATE_FILE)
+
+        def _cleanup_orphan_icons(self) -> None:
+            used = {
+                n.get("cached_icon")
+                for n in self.notifications
+                if n.get("cached_icon")
+            }
+            if not ICON_CACHE_DIR.is_dir():
+                return
+            for p in ICON_CACHE_DIR.iterdir():
+                if str(p) not in used:
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+
+        def _build_popup_window(self) -> None:
+            win = Gtk.Window()
+            win.add_css_class("nc-popup-window")
+            win.set_decorated(False)
+            win.set_resizable(True)
+            win.set_default_size(POPUP_WIDTH, -1)
+
+            Gtk4LayerShell.init_for_window(win)
+            Gtk4LayerShell.set_namespace(win, "notify-center-popup")
+            Gtk4LayerShell.set_layer(win, Gtk4LayerShell.Layer.OVERLAY)
+            Gtk4LayerShell.set_anchor(win, Gtk4LayerShell.Edge.TOP, True)
+            Gtk4LayerShell.set_anchor(win, Gtk4LayerShell.Edge.RIGHT, True)
+            Gtk4LayerShell.set_margin(win, Gtk4LayerShell.Edge.TOP, 8)
+            Gtk4LayerShell.set_margin(win, Gtk4LayerShell.Edge.RIGHT, 10)
+            Gtk4LayerShell.set_keyboard_mode(win, Gtk4LayerShell.KeyboardMode.NONE)
+
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            box.set_size_request(POPUP_WIDTH, -1)
+            win.set_child(box)
+
+            self.popup_win = win
+            self.popup_box = box
+
+        def _build_control_center(self) -> None:
+            win = Gtk.Window()
+            win.add_css_class("nc-window")
+            win.set_decorated(False)
+            win.set_resizable(True)
+            win.set_size_request(PANEL_WIDTH, -1)
+
+            Gtk4LayerShell.init_for_window(win)
+            Gtk4LayerShell.set_namespace(win, "notify-center")
+            Gtk4LayerShell.set_layer(win, Gtk4LayerShell.Layer.TOP)
+            Gtk4LayerShell.set_anchor(win, Gtk4LayerShell.Edge.TOP, True)
+            Gtk4LayerShell.set_anchor(win, Gtk4LayerShell.Edge.BOTTOM, True)
+            Gtk4LayerShell.set_anchor(win, Gtk4LayerShell.Edge.RIGHT, True)
+            Gtk4LayerShell.set_margin(win, Gtk4LayerShell.Edge.TOP, 8)
+            Gtk4LayerShell.set_margin(win, Gtk4LayerShell.Edge.BOTTOM, 8)
+            Gtk4LayerShell.set_margin(win, Gtk4LayerShell.Edge.RIGHT, 10)
+            Gtk4LayerShell.set_keyboard_mode(win, Gtk4LayerShell.KeyboardMode.ON_DEMAND)
+
+            key_ctl = Gtk.EventControllerKey()
+            key_ctl.connect("key-pressed", self._on_panel_key_pressed)
+            win.add_controller(key_ctl)
+
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            root.add_css_class("nc-panel")
+            root.set_size_request(PANEL_WIDTH, -1)
+
+            # Header row
+            header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            header.add_css_class("nc-header")
+
+            title = Gtk.Label(label="Notifications")
+            title.add_css_class("nc-title")
+            title.set_xalign(0.0)
+            header.append(title)
+
+            badge = Gtk.Label(label="0")
+            badge.add_css_class("nc-badge")
+            header.append(badge)
+
+            spacer = Gtk.Box()
+            spacer.set_hexpand(True)
+            header.append(spacer)
+
+            clear_btn = Gtk.Button(label="Clear All")
+            clear_btn.add_css_class("nc-clear-btn")
+            clear_btn.connect("clicked", lambda _b: self.clear_all())
+            header.append(clear_btn)
+            root.append(header)
+
+            # DND row
+            dnd_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            dnd_bar.add_css_class("nc-dnd-bar")
+            dnd_lbl = Gtk.Label(label="Do Not Disturb")
+            dnd_lbl.add_css_class("nc-dnd-label")
+            dnd_lbl.set_hexpand(True)
+            dnd_lbl.set_xalign(0.0)
+            dnd_switch = Gtk.Switch()
+            dnd_switch.add_css_class("nc-dnd-switch")
+            dnd_switch.set_active(self.dnd)
+            dnd_switch.connect("notify::active", self._on_dnd_active_changed)
+            dnd_bar.append(dnd_lbl)
+            dnd_bar.append(dnd_switch)
+            root.append(dnd_bar)
+
+            # Scrollable notification list
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            scroll.set_propagate_natural_width(False)
+            scroll.set_vexpand(True)
+
+            list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            list_box.set_margin_top(2)
+            list_box.set_margin_bottom(4)
+            scroll.set_child(list_box)
+            root.append(scroll)
+
+            win.set_child(root)
+            self.cc_win = win
+            self.cc_badge = badge
+            self.cc_dnd_switch = dnd_switch
+            self.cc_list_box = list_box
+
+        def _on_panel_key_pressed(self, _ctl, keyval: int, _keycode: int, _state) -> bool:
+            if keyval == Gdk.KEY_Escape:
+                self.set_panel_open(False)
+                return True
+            return False
+
+        def _on_dnd_active_changed(self, switch, _pspec) -> None:
+            if self._updating_dnd:
+                return
+            self.set_dnd(switch.get_active())
+
+        def _register_dbus(self) -> None:
+            Gio.bus_own_name_on_connection(
+                self.bus,
+                NOTIFY_BUS_NAME,
+                Gio.BusNameOwnerFlags.REPLACE | Gio.BusNameOwnerFlags.ALLOW_REPLACEMENT,
+                None,
+                None,
+            )
+            Gio.bus_own_name_on_connection(
+                self.bus,
+                CTL_BUS_NAME,
+                Gio.BusNameOwnerFlags.REPLACE | Gio.BusNameOwnerFlags.ALLOW_REPLACEMENT,
+                None,
+                None,
+            )
+            self.bus.register_object(
+                NOTIFY_OBJ_PATH,
+                self.node_info.interfaces[0],
+                self._handle_notify_dbus,
+                None,
+                None,
+            )
+            self.bus.register_object(
+                CTL_OBJ_PATH,
+                self.node_info.interfaces[1],
+                self._handle_ctl_dbus,
+                None,
+                None,
+            )
+
+        def _handle_notify_dbus(
+            self,
+            _conn,
+            _sender,
+            _path,
+            _iface,
+            method: str,
+            params: GLib.Variant,
+            invocation: Gio.DBusMethodInvocation,
+        ) -> None:
+            if method == "GetCapabilities":
+                caps = ["body", "body-markup", "actions", "icon-static", "persistence", "action-icons"]
+                invocation.return_value(GLib.Variant("(as)", (caps,)))
+            elif method == "GetServerInformation":
+                invocation.return_value(
+                    GLib.Variant("(ssss)", ("notify-center", "custom", "1.0", "1.2"))
+                )
+            elif method == "CloseNotification":
+                nid = int(params.unpack()[0])
+                self.delete_notification(nid, reason=3)
+                invocation.return_value(None)
+            elif method == "Notify":
+                app_name, replaces_id, app_icon, summary, body, actions, hints, expire_timeout = params.unpack()
+                nid = self.handle_notify(
+                    app_name=app_name,
+                    replaces_id=int(replaces_id),
+                    app_icon=app_icon,
+                    summary=summary,
+                    body=body,
+                    actions=list(actions),
+                    hints=dict(hints),
+                    expire_timeout=int(expire_timeout),
+                )
+                invocation.return_value(GLib.Variant("(u)", (nid,)))
+
+        def _handle_ctl_dbus(
+            self,
+            _conn,
+            _sender,
+            _path,
+            _iface,
+            method: str,
+            _params: GLib.Variant,
+            invocation: Gio.DBusMethodInvocation,
+        ) -> None:
+            if method == "TogglePanel":
+                self.set_panel_open(not self.panel_open)
+                invocation.return_value(None)
+            elif method == "OpenPanel":
+                self.set_panel_open(True)
+                invocation.return_value(None)
+            elif method == "ClosePanel":
+                self.set_panel_open(False)
+                invocation.return_value(None)
+            elif method == "ToggleDnd":
+                self.set_dnd(not self.dnd)
+                invocation.return_value(GLib.Variant("(b)", (self.dnd,)))
+            elif method == "GetDnd":
+                invocation.return_value(GLib.Variant("(b)", (self.dnd,)))
+            elif method == "ClearAll":
+                self.clear_all()
+                invocation.return_value(None)
+            elif method == "HidePopups":
+                self.hide_all_popups()
+                invocation.return_value(None)
+            elif method == "ReloadCss":
+                ok = self.load_css()
+                invocation.return_value(GLib.Variant("(b)", (ok,)))
+            elif method == "GetCount":
+                invocation.return_value(GLib.Variant("(u)", (len(self.notifications),)))
+            elif method == "GetWaybarState":
+                invocation.return_value(GLib.Variant("(s)", (self.waybar_state_json(),)))
+
+        def waybar_state_json(self) -> str:
+            count = len(self.notifications)
+            if self.dnd:
+                alt = "dnd-notification" if count > 0 else "dnd-none"
+                tip_head = f"Do Not Disturb ({count} notifications)" if count > 0 else "Do Not Disturb"
+            else:
+                alt = "notification" if count > 0 else "none"
+                tip_head = f"{count} Notifications" if count > 0 else "No Notifications"
+
+            payload = {
+                "text": f" {count}" if count > 0 else "",
+                "alt": alt,
+                "tooltip": f"{tip_head}\nLeft click: history panel | Middle click: DND | Right click: menu",
+                "class": alt,
+            }
+            return json.dumps(payload, ensure_ascii=False)
+
+        def _emit_waybar_state(self) -> None:
+            try:
+                self.bus.emit_signal(
+                    None,
+                    CTL_OBJ_PATH,
+                    CTL_IFACE,
+                    "WaybarStateChanged",
+                    GLib.Variant("(s)", (self.waybar_state_json(),)),
+                )
+            except GLib.Error:
+                pass
+
+        def _extract_cached_icon(self, hints: dict[str, Any]) -> str:
+            raw = hints.get("image-data") or hints.get("image_data") or hints.get("icon_data")
+            if not raw or not isinstance(raw, (tuple, list)) or len(raw) < 7:
+                return ""
+            try:
+                width, height, rowstride, has_alpha, bps, _channels, data = raw[:7]
+                pixbuf = GdkPixbuf.Pixbuf.new_from_bytes(
+                    GLib.Bytes.new(bytes(data)),
+                    GdkPixbuf.Colorspace.RGB,
+                    bool(has_alpha),
+                    int(bps),
+                    int(width),
+                    int(height),
+                    int(rowstride),
+                )
+                digest = hashlib.sha256(bytes(data)).hexdigest()[:20]
+                ICON_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                out_path = ICON_CACHE_DIR / f"{digest}.png"
+                if not out_path.exists():
+                    pixbuf.savev(str(out_path), "png", [], [])
+                return str(out_path)
+            except Exception:
+                return ""
+
+        def _resolve_icon_path(self, app_icon: str, hints: dict[str, Any]) -> tuple[str, str]:
+            cached = self._extract_cached_icon(hints)
+            if cached:
+                return cached, ""
+
+            img_path = hints.get("image-path") or hints.get("image_path") or ""
+            for cand in (img_path, app_icon):
+                if not isinstance(cand, str) or not cand:
+                    continue
+                if cand.startswith("file://"):
+                    resolved = Gio.File.new_for_uri(cand).get_path() or ""
+                    if resolved and Path(resolved).is_file():
+                        return resolved, ""
+                elif cand.startswith("/") and Path(cand).is_file():
+                    return cand, ""
+            return "", app_icon if isinstance(app_icon, str) else ""
+
+        def handle_notify(
+            self,
+            app_name: str,
+            replaces_id: int,
+            app_icon: str,
+            summary: str,
+            body: str,
+            actions: list[str],
+            hints: dict[str, Any],
+            expire_timeout: int,
+        ) -> int:
+            clean_app = (app_name or "").strip() or str(hints.get("desktop-entry") or "System")
+            stack_tag = str(
+                hints.get("x-canonical-private-synchronous")
+                or hints.get("synchronous")
+                or hints.get("x-dunst-stack-tag")
+                or ""
+            )
+            urgency = int(hints.get("urgency", 1))
+            value_hint = hints.get("value")
+            value = int(value_hint) if isinstance(value_hint, (int, float)) else None
+            cached_icon, icon_name = self._resolve_icon_path(app_icon, hints)
+
+            target = None
+            if replaces_id > 0:
+                target = next((n for n in self.notifications if int(n["id"]) == replaces_id), None)
+            if target is None and stack_tag:
+                target = next(
+                    (
+                        n
+                        for n in self.notifications
+                        if n.get("app_name") == clean_app and n.get("stack_tag") == stack_tag
+                    ),
+                    None,
+                )
+
+            if target is not None:
+                nid = int(target["id"])
+                self.notifications.remove(target)
+            elif replaces_id > 0:
+                nid = replaces_id
+                if self.next_id <= nid:
+                    self.next_id = nid + 1
+            else:
+                nid = self.next_id
+                self.next_id += 1
+
+            item: dict[str, Any] = {
+                "id": nid,
+                "app_name": clean_app,
+                "summary": summary or clean_app,
+                "body": body or "",
+                "actions": actions,
+                "urgency": urgency,
+                "cached_icon": cached_icon,
+                "icon_name": icon_name,
+                "timestamp": time.time(),
+                "stack_tag": stack_tag,
+                "value": value,
+                "desktop_entry": str(hints.get("desktop-entry") or ""),
+            }
+            self.notifications.insert(0, item)
+            if len(self.notifications) > MAX_HISTORY:
+                removed = self.notifications[MAX_HISTORY:]
+                self.notifications = self.notifications[:MAX_HISTORY]
+                for old in removed:
+                    oid = int(old["id"])
+                    self._cancel_popup_timer(oid)
+                    if oid in self.active_popups:
+                        self.active_popups.remove(oid)
+
+            self._cleanup_orphan_icons()
+            self._save_state()
+            self._emit_waybar_state()
+
+            if not self.dnd and not self.panel_open:
+                if nid in self.active_popups:
+                    self.active_popups.remove(nid)
+                self.active_popups.insert(0, nid)
+                self.active_popups = self.active_popups[:MAX_VISIBLE_POPUPS]
+                self._schedule_popup_timeout(nid, urgency, expire_timeout)
+                self._render_popups()
+
+            if self.panel_open:
+                self._render_center()
+
+            return nid
+
+        def _schedule_popup_timeout(self, nid: int, urgency: int, expire_timeout: int) -> None:
+            self._cancel_popup_timer(nid)
+            if expire_timeout == 0 or (expire_timeout < 0 and urgency >= 2):
+                return
+            if expire_timeout > 0:
+                ms = expire_timeout
+            elif urgency == 0:
+                ms = DEFAULT_TIMEOUT_LOW_MS
+            else:
+                ms = DEFAULT_TIMEOUT_NORMAL_MS
+            self.popup_timers[nid] = GLib.timeout_add(ms, self._on_popup_timeout, nid)
+
+        def _cancel_popup_timer(self, nid: int) -> None:
+            tid = self.popup_timers.pop(nid, None)
+            if tid is not None:
+                GLib.source_remove(tid)
+
+        def _on_popup_timeout(self, nid: int) -> bool:
+            self.popup_timers.pop(nid, None)
+            self.hide_popup(nid)
+            return False
+
+        def hide_popup(self, nid: int) -> None:
+            self._cancel_popup_timer(nid)
+            if nid in self.active_popups:
+                self.active_popups.remove(nid)
+                self._render_popups()
+
+        def hide_all_popups(self) -> None:
+            for nid in list(self.popup_timers.keys()):
+                self._cancel_popup_timer(nid)
+            self.active_popups.clear()
+            self._render_popups()
+
+        def set_dnd(self, enabled: bool) -> None:
+            self.dnd = bool(enabled)
+            if self.cc_dnd_switch.get_active() != self.dnd:
+                self._updating_dnd = True
+                try:
+                    self.cc_dnd_switch.set_active(self.dnd)
+                finally:
+                    self._updating_dnd = False
+            if self.dnd:
+                self.hide_all_popups()
+            self._save_state()
+            self._emit_waybar_state()
+
+        def set_panel_open(self, open_state: bool) -> None:
+            self.panel_open = bool(open_state)
+            self._dismiss_popover()
+            if self.panel_open:
+                self.hide_all_popups()
+                self._render_center()
+                self.cc_win.set_visible(True)
+                self.cc_win.present()
+            else:
+                self.cc_win.set_visible(False)
+
+        def _emit_closed_signal(self, nid: int, reason: int) -> None:
+            try:
+                self.bus.emit_signal(
+                    None,
+                    NOTIFY_OBJ_PATH,
+                    NOTIFY_BUS_NAME,
+                    "NotificationClosed",
+                    GLib.Variant("(uu)", (nid, reason)),
+                )
+            except GLib.Error:
+                pass
+
+        def invoke_action(self, nid: int, action_key: str, from_popup: bool = False) -> None:
+            try:
+                self.bus.emit_signal(
+                    None,
+                    NOTIFY_OBJ_PATH,
+                    NOTIFY_BUS_NAME,
+                    "ActionInvoked",
+                    GLib.Variant("(us)", (nid, action_key)),
+                )
+            except GLib.Error:
+                pass
+
+            if from_popup:
+                # Clicking a popup hides the toast while keeping it in the center.
+                self.hide_popup(nid)
+            else:
+                card = self.card_widgets.get(nid)
+                if card is not None:
+                    card.add_css_class("nc-activated")
+                    GLib.timeout_add(260, self._clear_activated_css, card)
+
+        @staticmethod
+        def _clear_activated_css(card: Gtk.Widget) -> bool:
+            if card.get_parent() is not None:
+                card.remove_css_class("nc-activated")
+            return False
+
+        def delete_notification(self, nid: int, reason: int = 2) -> None:
+            self._dismiss_popover()
+            self._cancel_popup_timer(nid)
+            if nid in self.active_popups:
+                self.active_popups.remove(nid)
+            before = len(self.notifications)
+            self.notifications = [n for n in self.notifications if int(n["id"]) != nid]
+            if len(self.notifications) != before:
+                self._cleanup_orphan_icons()
+                self._save_state()
+                self._emit_closed_signal(nid, reason)
+                self._emit_waybar_state()
+                self._render_popups()
+                if self.panel_open:
+                    self._render_center()
+
+        def delete_group(self, group_key: str) -> None:
+            self._dismiss_popover()
+            removed_ids = [
+                int(n["id"]) for n in self.notifications if n.get("app_name") == group_key
+            ]
+            if not removed_ids:
+                return
+            for nid in removed_ids:
+                self._cancel_popup_timer(nid)
+                if nid in self.active_popups:
+                    self.active_popups.remove(nid)
+            self.notifications = [
+                n for n in self.notifications if n.get("app_name") != group_key
+            ]
+            self.expanded_groups.discard(group_key)
+            self._cleanup_orphan_icons()
+            self._save_state()
+            for nid in removed_ids:
+                self._emit_closed_signal(nid, 2)
+            self._emit_waybar_state()
+            self._render_popups()
+            if self.panel_open:
+                self._render_center()
+
+        def clear_all(self) -> None:
+            self._dismiss_popover()
+            removed_ids = [int(n["id"]) for n in self.notifications]
+            self.hide_all_popups()
+            self.notifications.clear()
+            self.expanded_groups.clear()
+            self._cleanup_orphan_icons()
+            self._save_state()
+            for nid in removed_ids:
+                self._emit_closed_signal(nid, 2)
+            self._emit_waybar_state()
+            if self.panel_open:
+                self._render_center()
+
+        def copy_notification(self, item: dict[str, Any]) -> None:
+            summary = str(item.get("summary") or "").strip()
+            body = str(item.get("body") or "").strip()
+            text = f"{summary}\n{body}".strip() if body else summary
+            display = Gdk.Display.get_default()
+            if display and text:
+                display.get_clipboard().set(text)
+
+        def _dismiss_popover(self) -> None:
+            if self.active_popover is not None:
+                pop = self.active_popover
+                self.active_popover = None
+                try:
+                    pop.popdown()
+                except Exception:
+                    pass
+                if pop.get_parent() is not None:
+                    pop.unparent()
+
+        def _open_context_menu(
+            self,
+            anchor_widget: Gtk.Widget,
+            x: float,
+            y: float,
+            entries: list[tuple[str, Any, bool] | None],
+        ) -> None:
+            self._dismiss_popover()
+
+            pop = Gtk.Popover()
+            pop.add_css_class("nc-popover")
+            pop.set_has_arrow(False)
+            pop.set_autohide(True)
+            pop.set_parent(anchor_widget)
+
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            for entry in entries:
+                if entry is None:
+                    sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+                    sep.add_css_class("nc-menu-sep")
+                    box.append(sep)
+                    continue
+                label, callback, is_danger = entry
+                btn = Gtk.Button(label=label)
+                btn.add_css_class("nc-menu-item")
+                if is_danger:
+                    btn.add_css_class("nc-danger")
+                lbl = btn.get_child()
+                if isinstance(lbl, Gtk.Label):
+                    lbl.set_xalign(0.0)
+
+                def on_click(_b, cb=callback) -> None:
+                    self._dismiss_popover()
+                    cb()
+
+                btn.connect("clicked", on_click)
+                box.append(btn)
+
+            pop.set_child(box)
+
+            def on_closed(p: Gtk.Popover) -> None:
+                if self.active_popover is p:
+                    self.active_popover = None
+                if p.get_parent() is not None:
+                    GLib.idle_add(lambda: p.unparent() or False)
+
+            pop.connect("closed", on_closed)
+            rect = Gdk.Rectangle()
+            rect.x = max(1, int(x))
+            rect.y = max(1, int(y))
+            rect.width = 1
+            rect.height = 1
+            pop.set_pointing_to(rect)
+            self.active_popover = pop
+            pop.popup()
+
+        @staticmethod
+        def _set_full_label(label: Gtk.Label, text: str, allow_markup: bool = True) -> None:
+            label.set_wrap(True)
+            label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            label.set_ellipsize(Pango.EllipsizeMode.NONE)
+            label.set_lines(-1)
+            label.set_max_width_chars(-1)
+            label.set_xalign(0.0)
+            if not allow_markup:
+                label.set_text(text)
+                return
+            normalized = _BR_RE.sub("\n", text)
+            try:
+                Pango.parse_markup(normalized, -1, "\0")
+                label.set_markup(normalized)
+            except GLib.Error:
+                label.set_text(text)
+
+        def _make_icon_widget(self, item: dict[str, Any]) -> Gtk.Widget | None:
+            cached = str(item.get("cached_icon") or "")
+            icon_name = str(item.get("icon_name") or "")
+            if cached and Path(cached).is_file():
+                img = Gtk.Image.new_from_file(cached)
+            elif icon_name:
+                img = Gtk.Image.new_from_icon_name(icon_name)
+            else:
+                return None
+            img.set_pixel_size(40)
+            img.set_valign(Gtk.Align.START)
+            img.add_css_class("nc-icon")
+            return img
+
+        def _build_card(
+            self,
+            item: dict[str, Any],
+            is_popup: bool = False,
+            stack_count: int = 1,
+            in_expanded_group: bool = False,
+        ) -> Gtk.Widget:
+            nid = int(item["id"])
+            group_key = str(item.get("app_name") or "System")
+            has_default, button_actions = parse_actions(list(item.get("actions") or []))
+
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            card.add_css_class("nc-popup-card" if is_popup else "nc-card")
+            if int(item.get("urgency", 1)) >= 2:
+                card.add_css_class("nc-critical")
+            if not is_popup and stack_count > 1:
+                card.add_css_class("nc-stacked")
+
+            if not is_popup and stack_count == 1:
+                self.card_widgets[nid] = card
+
+            top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            icon = self._make_icon_widget(item)
+            if icon is not None:
+                top_row.append(icon)
+
+            text_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            text_col.set_hexpand(True)
+
+            meta_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            app_lbl = Gtk.Label(label=group_key)
+            app_lbl.add_css_class("nc-app-name")
+            app_lbl.set_xalign(0.0)
+            app_lbl.set_hexpand(True)
+            app_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            meta_row.append(app_lbl)
+
+            time_lbl = Gtk.Label(label=format_relative_time(float(item.get("timestamp", time.time()))))
+            time_lbl.add_css_class("nc-time")
+            meta_row.append(time_lbl)
+
+            if is_popup:
+                close_btn = Gtk.Button(label="✕")
+                close_btn.add_css_class("nc-popup-close")
+                close_btn.set_tooltip_text("收起浮窗（保留在通知中心）")
+                close_btn.connect("clicked", lambda _b, n=nid: self.hide_popup(n))
+                meta_row.append(close_btn)
+
+            text_col.append(meta_row)
+
+            summary_lbl = Gtk.Label()
+            summary_lbl.add_css_class("nc-summary")
+            self._set_full_label(summary_lbl, str(item.get("summary") or ""), allow_markup=True)
+            text_col.append(summary_lbl)
+
+            body_text = str(item.get("body") or "").strip()
+            if body_text:
+                body_lbl = Gtk.Label()
+                body_lbl.add_css_class("nc-body")
+                self._set_full_label(body_lbl, body_text, allow_markup=True)
+                text_col.append(body_lbl)
+
+            val = item.get("value")
+            if isinstance(val, int) and 0 <= val <= 100:
+                prog = Gtk.ProgressBar()
+                prog.add_css_class("nc-progress")
+                prog.set_fraction(val / 100.0)
+                prog.set_margin_top(6)
+                text_col.append(prog)
+
+            if not is_popup and stack_count > 1:
+                hint = Gtk.Label(label=f"还有 {stack_count - 1} 条同应用通知 · 点击展开")
+                hint.add_css_class("nc-stack-hint")
+                hint.set_xalign(0.0)
+                text_col.append(hint)
+
+            top_row.append(text_col)
+            card.append(top_row)
+
+            if button_actions and (is_popup or stack_count == 1):
+                act_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                act_box.add_css_class("nc-actions-box")
+                for akey, alabel in button_actions:
+                    abtn = Gtk.Button(label=alabel)
+                    abtn.add_css_class("nc-action-btn")
+                    abtn.connect(
+                        "clicked",
+                        lambda _b, n=nid, k=akey, p=is_popup: self.invoke_action(n, k, from_popup=p),
+                    )
+                    act_box.append(abtn)
+                card.append(act_box)
+
+            # Left click gesture
+            left_click = Gtk.GestureClick()
+            left_click.set_button(1)
+
+            def on_left_released(gesture, _n_press, _x, _y) -> None:
+                gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+                if is_popup:
+                    if has_default:
+                        self.invoke_action(nid, "default", from_popup=True)
+                    else:
+                        self.hide_popup(nid)
+                elif stack_count > 1:
+                    self.expanded_groups.add(group_key)
+                    self._render_center()
+                elif has_default:
+                    self.invoke_action(nid, "default", from_popup=False)
+
+            left_click.connect("released", on_left_released)
+            card.add_controller(left_click)
+
+            # Right click context menu gesture
+            right_click = Gtk.GestureClick()
+            right_click.set_button(3)
+
+            def on_right_pressed(gesture, _n_press, x: float, y: float) -> None:
+                gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+                entries: list[tuple[str, Any, bool] | None] = []
+                if is_popup:
+                    if has_default:
+                        entries.append(
+                            ("执行默认操作", lambda: self.invoke_action(nid, "default", from_popup=True), False)
+                        )
+                    entries.append(("收起浮窗（保留在通知中心）", lambda: self.hide_popup(nid), False))
+                    entries.append(("打开通知中心", lambda: self.set_panel_open(True), False))
+                    entries.append(("复制标题与正文", lambda: self.copy_notification(item), False))
+                    entries.append(None)
+                    entries.append(("删除此通知", lambda: self.delete_notification(nid), True))
+                elif stack_count > 1:
+                    entries.append(
+                        (
+                            f"展开全部 ({stack_count} 条)",
+                            lambda: (self.expanded_groups.add(group_key), self._render_center()),
+                            False,
+                        )
+                    )
+                    entries.append(("复制最新通知内容", lambda: self.copy_notification(item), False))
+                    entries.append(None)
+                    entries.append(
+                        (f"删除该应用全部 ({stack_count} 条)", lambda: self.delete_group(group_key), True)
+                    )
+                else:
+                    if has_default:
+                        entries.append(
+                            ("执行默认操作", lambda: self.invoke_action(nid, "default", from_popup=False), False)
+                        )
+                    entries.append(("复制标题与正文", lambda: self.copy_notification(item), False))
+                    if in_expanded_group:
+                        entries.append(
+                            (
+                                "收起该应用分组",
+                                lambda: (self.expanded_groups.discard(group_key), self._render_center()),
+                                False,
+                            )
+                        )
+                    entries.append(None)
+                    entries.append(("删除此通知", lambda: self.delete_notification(nid), True))
+                    if in_expanded_group:
+                        entries.append(
+                            ("删除该应用全部通知", lambda: self.delete_group(group_key), True)
+                        )
+
+                self._open_context_menu(card, x, y, entries)
+
+            right_click.connect("pressed", on_right_pressed)
+            card.add_controller(right_click)
+            return card
+
+        @staticmethod
+        def _clear_box(box: Gtk.Box) -> None:
+            child = box.get_first_child()
+            while child is not None:
+                nxt = child.get_next_sibling()
+                box.remove(child)
+                child = nxt
+
+        def _render_popups(self) -> None:
+            self._clear_box(self.popup_box)
+            if self.dnd or self.panel_open or not self.active_popups:
+                self.popup_win.set_visible(False)
+                return
+
+            by_id = {int(n["id"]): n for n in self.notifications}
+            shown = 0
+            for nid in list(self.active_popups):
+                item = by_id.get(nid)
+                if item is None:
+                    self.active_popups.remove(nid)
+                    continue
+                self.popup_box.append(self._build_card(item, is_popup=True))
+                shown += 1
+
+            if shown == 0:
+                self.popup_win.set_visible(False)
+                return
+            self.popup_win.set_default_size(POPUP_WIDTH, -1)
+            self.popup_win.set_visible(True)
+            self.popup_win.present()
+
+        def _render_center(self) -> None:
+            self._dismiss_popover()
+            self.card_widgets.clear()
+            self._clear_box(self.cc_list_box)
+
+            total = len(self.notifications)
+            self.cc_badge.set_label(str(total))
+
+            if total == 0:
+                empty = Gtk.Label(label="暂无通知")
+                empty.add_css_class("nc-empty")
+                self.cc_list_box.append(empty)
+                return
+
+            # Group by app_name preserving newest-first order
+            groups: list[tuple[str, list[dict[str, Any]]]] = []
+            group_idx: dict[str, int] = {}
+            for item in self.notifications:
+                gkey = str(item.get("app_name") or "System")
+                if gkey not in group_idx:
+                    group_idx[gkey] = len(groups)
+                    groups.append((gkey, []))
+                groups[group_idx[gkey]][1].append(item)
+
+            for gkey, items in groups:
+                if len(items) == 1:
+                    self.cc_list_box.append(
+                        self._build_card(items[0], is_popup=False, stack_count=1, in_expanded_group=False)
+                    )
+                    continue
+
+                if gkey not in self.expanded_groups:
+                    self.cc_list_box.append(
+                        self._build_card(items[0], is_popup=False, stack_count=len(items), in_expanded_group=False)
+                    )
+                    continue
+
+                # Expanded group header + cards
+                gbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+
+                ghead = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                ghead.add_css_class("nc-group-header")
+
+                gtitle = Gtk.Label(label=gkey)
+                gtitle.add_css_class("nc-group-title")
+                gtitle.set_xalign(0.0)
+                ghead.append(gtitle)
+
+                gcount = Gtk.Label(label=f"· {len(items)} 条")
+                gcount.add_css_class("nc-group-count")
+                gcount.set_hexpand(True)
+                gcount.set_xalign(0.0)
+                ghead.append(gcount)
+
+                collapse_btn = Gtk.Button(label="收起")
+                collapse_btn.add_css_class("nc-group-toggle-btn")
+                collapse_btn.connect(
+                    "clicked",
+                    lambda _b, k=gkey: (self.expanded_groups.discard(k), self._render_center()),
+                )
+                ghead.append(collapse_btn)
+                gbox.append(ghead)
+
+                for sub_item in items:
+                    gbox.append(
+                        self._build_card(sub_item, is_popup=False, stack_count=1, in_expanded_group=True)
+                    )
+
+                self.cc_list_box.append(gbox)
+
+    app = NotifyCenterApp()
+    loop = GLib.MainLoop()
+    try:
+        loop.run()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        app._save_state()
+    return 0
+
+
+def main() -> int:
+    if len(sys.argv) > 1:
+        return run_cli(sys.argv[1])
+    return start_daemon()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
